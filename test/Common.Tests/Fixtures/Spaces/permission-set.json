@@ -1,0 +1,25 @@
+{
+  "lexicon": 1,
+  "id": "com.example.forum.permissions",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Example Forum",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "com.example.forum",
+          "authority": "*",
+          "action": [
+            "read",
+            "create"
+          ],
+          "collection": [
+            "com.example.forum.post"
+          ]
+        }
+      ]
+    }
+  }
+}
