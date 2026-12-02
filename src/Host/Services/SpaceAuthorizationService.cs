@@ -121,7 +121,7 @@ public sealed class SpaceAuthorizationService(ActorRepositoryProvider actors, Ac
         throw new XRPCError(ResponseType.UpstreamFailure, "UpstreamFailure", "Could not check access with the managing app.");
     }
 
-    private async Task<string?> ResolveSigningKeyAsync(string did, bool fresh, CancellationToken ct)
+    internal async Task<string?> ResolveSigningKeyAsync(string did, bool fresh, CancellationToken ct)
     {
         try
         {
@@ -134,7 +134,7 @@ public sealed class SpaceAuthorizationService(ActorRepositoryProvider actors, Ac
         }
     }
 
-    private Task<DidDocument?> ResolveDidAsync(string did, bool fresh, CancellationToken ct)
+    internal Task<DidDocument?> ResolveDidAsync(string did, bool fresh, CancellationToken ct)
     {
         if (did.StartsWith("did:web:", StringComparison.Ordinal))
             return http.ResolveWebDidAsync(did, ct);
@@ -145,7 +145,7 @@ public sealed class SpaceAuthorizationService(ActorRepositoryProvider actors, Ac
             : Task.FromResult<DidDocument?>(null);
     }
 
-    private static bool IsResolutionFailure(Exception e, CancellationToken ct) =>
+    internal static bool IsResolutionFailure(Exception e, CancellationToken ct) =>
         e is HttpRequestException or IOException or JsonException or FormatException or ArgumentException or PoorlyFormattedDidDocumentError ||
         e is OperationCanceledException && !ct.IsCancellationRequested;
 

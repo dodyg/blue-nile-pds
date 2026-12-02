@@ -452,6 +452,7 @@ public record ServerConfig
             .ConfigurePrimaryHttpMessageHandler(PublicMetadataClient.CreateHandler);
         services.AddScoped<ClientAttestationVerifier>();
         services.AddScoped<SpaceAuthorizationService>();
+        services.AddScoped<SpaceSyncAccess>();
         services.AddScoped<SpaceKemEnrollment>();
         services.AddMemoryCache();
         services.AddScoped<ILexiconDocumentResolver, LexiconDocumentResolver>();

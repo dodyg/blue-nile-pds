@@ -210,6 +210,24 @@ namespace BlueNilePds.Pds.ActorStore.Migrations
                     b.ToTable("space_authority");
                 });
 
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceCredentialRevocation", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CredentialId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Expires")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Space", "CredentialId");
+
+                    b.HasIndex("Expires");
+
+                    b.ToTable("space_credential_revocation");
+                });
+
             modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceMember", b =>
                 {
                     b.Property<string>("Space")

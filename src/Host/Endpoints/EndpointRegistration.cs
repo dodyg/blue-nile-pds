@@ -133,6 +133,8 @@ public static class EndpointRegistration
         appGroup.MapPutPreferencesEndpoints();
 
         xrpc.MapSpaceAuthorityEndpoints();
+        xrpc.MapSpaceWriterEndpoints();
+        xrpc.MapSpaceSyncEndpoints();
 
         // AppViewProxy must be registered LAST — its catchall {nsid} must not override specific routes
         xrpc.MapAppViewProxyEndpoints();

@@ -1,6 +1,17 @@
 using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
 
 namespace BlueNilePds.Pds.ActorStore.Db;
+
+[Table("space_credential_revocation")]
+[PrimaryKey(nameof(Space), nameof(CredentialId))]
+[Index(nameof(Expires))]
+public sealed class SpaceCredentialRevocation
+{
+    public required string Space { get; init; }
+    public required string CredentialId { get; init; }
+    public required long Expires { get; init; }
+}
 
 [Table("space_repo")]
 public sealed class SpaceRepo

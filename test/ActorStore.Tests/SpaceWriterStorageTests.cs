@@ -135,8 +135,37 @@ public class SpaceWriterStorageTests
             var latest = (await actor.Spaces.GetLatestCommitAsync(first.Space))!;
             await Assert.That(latest.Rev).IsEqualTo(commits.Max(StringComparer.Ordinal));
 
+            var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var observed = new List<string>();
+            var read = Task.Run(async () =>
+            {
+                await using var reader = OpenActor();
+                await reader.Spaces.WriteSnapshotAsync(first.Space, async (commit, records) =>
+                {
+                    opened.SetResult();
+                    await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    await Assert.That(commit.Rev).IsEqualTo(latest.Rev);
+                    await foreach (var item in records)
+                        observed.Add(item.Rkey);
+                }, CancellationToken.None);
+            });
+            await opened.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                await using var writer = OpenActor();
+                await writer.Spaces.ApplyWritesAsync(first.Space, [new(second, SpaceWriteAction.Delete)])
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally
+            {
+                release.SetResult();
+                await read;
+            }
+
+            await Assert.That(observed.SequenceEqual(["first", "second"])).IsTrue();
             var empty = await actor.Spaces.ApplyWritesAsync(first.Space,
-                [new(first, SpaceWriteAction.Delete), new(second, SpaceWriteAction.Delete)]);
+                [new(first, SpaceWriteAction.Delete)]);
             await Assert.That(Convert.ToHexStringLower(empty.Data))
                 .IsEqualTo("e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad");
         }

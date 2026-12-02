@@ -133,6 +133,23 @@ public class SpaceIdentityTests
             .Throws<ArgumentException>();
     }
 
+    [Test]
+    public async Task StarWriterMatchesReferenceArchiveAsync()
+    {
+        var vector = await ReadVectorAsync();
+        var commit = vector.GetProperty("commit").Deserialize<DefsCommit>(SpaceWireJson.Options)!;
+        using var output = new MemoryStream();
+        await SpaceRepoStar.WriteAsync(output, commit, RecordsAsync(vector), CancellationToken.None);
+        await Assert.That(Convert.ToBase64String(output.ToArray())).IsEqualTo(vector.GetProperty("repoStar").GetString());
+    }
+
+    private static async IAsyncEnumerable<(string Collection, string Key, byte[] Content)> RecordsAsync(JsonElement vector)
+    {
+        await Task.CompletedTask;
+        yield return (vector.GetProperty("collection").GetString()!, vector.GetProperty("rkey").GetString()!,
+            Convert.FromBase64String(vector.GetProperty("recordCbor").GetString()!));
+    }
+
     private static async Task AssertMacAsync(JsonElement vector, SpaceResponseMac mac)
     {
         var expected = vector.GetProperty("responseHeaders");

@@ -92,6 +92,9 @@ public sealed class SpacePermission
             : declaration?.Id == space.SpaceType && declaration.Collections.Contains(collection));
     }
 
+    public bool UsesDeclaredCollections(string accountDid, SpaceReference space) =>
+        _collections is null && Matches(accountDid, space);
+
     public bool AllowsListing(string accountDid, string? authority, string? spaceType) =>
         Key == "*" && (SpaceType == "*" || SpaceType == spaceType) &&
         (Authority == "*" || (Authority == "self" ? accountDid : Authority) == authority) &&

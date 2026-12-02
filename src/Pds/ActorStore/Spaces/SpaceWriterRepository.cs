@@ -21,7 +21,7 @@ public enum SpaceWriteAction
 public sealed record SpaceWrite(SpaceRecordUri Uri, SpaceWriteAction Action, JsonElement? Value = null);
 
 /// <summary>Persists one actor's repos. The caller authorizes the space operation before accessing this store.</summary>
-public sealed class SpaceWriterRepository
+public sealed partial class SpaceWriterRepository
 {
     private const int MaxRecordSize = 1024 * 1024;
     private readonly ActorStoreDb _db;
@@ -35,8 +35,12 @@ public sealed class SpaceWriterRepository
         _blobs = blobs;
     }
 
-    public async Task<DefsCommit> ApplyWritesAsync(SpaceReference reference, IReadOnlyList<SpaceWrite> writes,
-        CancellationToken cancellationToken = default)
+    public Task<DefsCommit> ApplyWritesAsync(SpaceReference reference, IReadOnlyList<SpaceWrite> writes,
+        CancellationToken cancellationToken = default) =>
+        ApplyUserWritesAsync(reference, writes, requireHostedSpace: false, null, cancellationToken);
+
+    public async Task<DefsCommit> ApplyUserWritesAsync(SpaceReference reference, IReadOnlyList<SpaceWrite> writes,
+        bool requireHostedSpace, Action<SpaceWrite>? authorize, CancellationToken cancellationToken)
     {
         if (writes.Count == 0)
             throw new XRPCError(new InvalidRequestErrorDetail("Expected one or more space writes."));
@@ -50,7 +54,9 @@ public sealed class SpaceWriterRepository
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            var commit = await ApplyWithinTransactionAsync(reference, writes, cancellationToken);
+            if (requireHostedSpace)
+                await AssertHostedSpaceAsync(reference, cancellationToken);
+            var commit = await ApplyWithinTransactionAsync(reference, writes, cancellationToken, authorize);
             await transaction.CommitAsync(cancellationToken);
             return commit;
         }
@@ -71,7 +77,7 @@ public sealed class SpaceWriterRepository
     }
 
     internal async Task<DefsCommit> ApplyWithinTransactionAsync(SpaceReference reference, IReadOnlyList<SpaceWrite> writes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Action<SpaceWrite>? authorize = null)
     {
         if (_db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("A space write requires an active transaction.");
@@ -83,7 +89,7 @@ public sealed class SpaceWriterRepository
         var temporaryBlobs = new HashSet<string>(StringComparer.Ordinal);
 
         for (var index = 0; index < writes.Count; index++)
-            await ApplyWriteAsync(reference, rev, index, hash, writes[index], temporaryBlobs, cancellationToken);
+            await ApplyWriteAsync(reference, rev, index, hash, writes[index], temporaryBlobs, authorize, cancellationToken);
 
         foreach (var cid in temporaryBlobs)
         {
@@ -103,6 +109,7 @@ public sealed class SpaceWriterRepository
             repo.HashState = hash.GetState();
         }
 
+        await TrimHistoryAsync(space, rev, cancellationToken);
         var digest = hash.GetDigest();
         _db.SpaceWriterNotifications.Add(new SpaceWriterNotification { Space = space, Rev = rev, Digest = digest });
         await _db.SaveChangesAsync(cancellationToken);
@@ -133,7 +140,9 @@ public sealed class SpaceWriterRepository
         CancellationToken cancellationToken = default)
     {
         var space = reference.ToString();
-        var cids = _db.SpaceRecordBlobs.Where(link => link.Space == space).Select(link => link.BlobCid).Distinct();
+        var cids = _db.Blobs.Where(blob => blob.Status == BlobStatus.Permanent &&
+            string.IsNullOrEmpty(blob.TakedownRef) &&
+            _db.SpaceRecordBlobs.Any(link => link.Space == space && link.BlobCid == blob.Cid)).Select(blob => blob.Cid);
         if (!string.IsNullOrEmpty(cursor))
             cids = cids.Where(cid => string.Compare(cid, cursor) > 0);
 
@@ -150,7 +159,7 @@ public sealed class SpaceWriterRepository
     }
 
     private async Task ApplyWriteAsync(SpaceReference reference, string rev, int index, SpaceSetHash hash,
-        SpaceWrite write, HashSet<string> temporaryBlobs, CancellationToken cancellationToken)
+        SpaceWrite write, HashSet<string> temporaryBlobs, Action<SpaceWrite>? authorize, CancellationToken cancellationToken)
     {
         var (uri, action, value) = write;
         if (uri.Space != reference || uri.Author != _did || !Enum.IsDefined(action))
@@ -161,6 +170,9 @@ public sealed class SpaceWriterRepository
         var key = uri.Key;
         var previous = await _db.SpaceRecords.FindAsync([space, collection, key], cancellationToken);
         var previousCid = previous?.Cid;
+        if (action == SpaceWriteAction.Put)
+            action = previous is null ? SpaceWriteAction.Create : SpaceWriteAction.Update;
+        authorize?.Invoke(write with { Action = action });
         if (previous is not null && action == SpaceWriteAction.Create)
             throw new XRPCError(new InvalidRequestErrorDetail("RecordAlreadyExists", "The space record already exists."));
         if (previous is null && action is SpaceWriteAction.Update or SpaceWriteAction.Delete)
