@@ -1,4 +1,4 @@
-using BlueNilePds.Pds.AccountManager;
+﻿using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.ActorStore;
 using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Pds.BlobStore;
@@ -38,7 +38,7 @@ public static class GetBlobEndpoints
         Stream? blobStream = null;
         await using (var actorRepo = actorRepositoryProvider.Open(did))
         {
-            blob = await actorRepo.Repo.Blob.GetBlobAsync(cidObject);
+            blob = await actorRepo.Repo.Blob.GetPublicBlobAsync(cidObject);
             if (blob is null)
                 throw new XRPCError(new InvalidRequestErrorDetail($"could not find blob for cid: {cid}"));
 
@@ -65,6 +65,7 @@ public static class GetBlobEndpoints
         context.Response.Headers["content-security-policy"] = "default-src 'none'; sandbox";
         context.Response.ContentType = string.IsNullOrEmpty(blob.MimeType) ? "application/octet-stream" : blob.MimeType;
 
-        await blobStream.CopyToAsync(context.Response.Body, cancellationToken);
+        await using var stream = blobStream;
+        await stream.CopyToAsync(context.Response.Body, cancellationToken);
     }
 }

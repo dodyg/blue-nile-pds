@@ -1,4 +1,4 @@
-using BlueNilePds.Pds.ActorStore.Db;
+﻿using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Pds.BlobStore;
 using BlueNilePds.Pds.Config;
 using BlueNilePds.Core.CID;
@@ -137,13 +137,19 @@ public class BlobGarbageCollectionService : BackgroundService
             return;
         }
 
+        if ((await db.Database.GetPendingMigrationsAsync(stoppingToken)).Any())
+            await db.Database.MigrateAsync(stoppingToken);
+
+        // Hold the SQLite writer lock while selecting and deleting orphan bytes.
+        await using var transaction = await db.Database.BeginTransactionAsync(stoppingToken);
         var blobStore = blobStoreFactory.Create(did);
 
         // Temp blob GC: delete temp blobs older than 24h with no associated records
         var tempCutoff = DateTime.UtcNow - _tempBlobMaxAge;
         var orphanedTempBlobs = await db.Blobs
             .Where(b => b.Status == BlobStatus.Temporary && b.CreatedAt < tempCutoff)
-            .Where(b => !db.RecordBlobs.Any(rb => rb.BlobCid == b.Cid))
+            .Where(b => !db.RecordBlobs.Any(rb => rb.BlobCid == b.Cid) &&
+                        !db.SpaceRecordBlobs.Any(rb => rb.BlobCid == b.Cid))
             .ToListAsync(stoppingToken);
 
         foreach (var blob in orphanedTempBlobs)
@@ -169,7 +175,8 @@ public class BlobGarbageCollectionService : BackgroundService
         // Orphaned permanent blob GC: no record_blob references
         var orphanedPermanentBlobs = await db.Blobs
             .Where(b => b.Status == BlobStatus.Permanent)
-            .Where(b => !db.RecordBlobs.Any(rb => rb.BlobCid == b.Cid))
+            .Where(b => !db.RecordBlobs.Any(rb => rb.BlobCid == b.Cid) &&
+                        !db.SpaceRecordBlobs.Any(rb => rb.BlobCid == b.Cid))
             .ToListAsync(stoppingToken);
 
         foreach (var blob in orphanedPermanentBlobs)
@@ -191,5 +198,7 @@ public class BlobGarbageCollectionService : BackgroundService
             await db.SaveChangesAsync(stoppingToken);
             _logger.LogInformation("GC'd {Count} orphaned permanent blobs", orphanedPermanentBlobs.Count);
         }
+
+        await transaction.CommitAsync(stoppingToken);
     }
 }

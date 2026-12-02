@@ -1,4 +1,5 @@
-using BlueNilePds.Pds.ActorStore.Db;
+﻿using BlueNilePds.Pds.ActorStore.Db;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Pds.ActorStore.Repo;
 using BlueNilePds.Core.Crypto;
 using Microsoft.Data.Sqlite;
@@ -20,10 +21,12 @@ public class ActorRepository : IDisposable, IAsyncDisposable
         _sqlRepoTransactor = new SqlRepoTransactor(db, did, logger);
         Record = new RecordRepository(db, did, keyPair, _sqlRepoTransactor);
         Repo = new RepoRepository(db, did, keyPair, _sqlRepoTransactor, Record, blobStore);
+        Spaces = new SpaceWriterRepository(db, did, Repo.Blob);
     }
     public SqliteConnection? Connection => _db.Database.GetDbConnection() as SqliteConnection;
     public RepoRepository Repo { get; }
     public RecordRepository Record { get; }
+    public SpaceWriterRepository Spaces { get; }
 
     public async ValueTask DisposeAsync()
     {

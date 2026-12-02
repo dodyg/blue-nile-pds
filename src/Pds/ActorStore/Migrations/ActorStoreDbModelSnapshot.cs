@@ -15,7 +15,7 @@ namespace BlueNilePds.Pds.ActorStore.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.1");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
             modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.AccountPref", b =>
                 {
@@ -188,6 +188,129 @@ namespace BlueNilePds.Pds.ActorStore.Migrations
                     b.HasKey("Did");
 
                     b.ToTable("repo_root");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceRecord", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Collection")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Rkey")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Cid")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("Content")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<string>("Rev")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Space", "Collection", "Rkey");
+
+                    b.ToTable("space_record");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceRecordBlob", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Collection")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Rkey")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("BlobCid")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Space", "Collection", "Rkey", "BlobCid");
+
+                    b.HasIndex("BlobCid");
+
+                    b.ToTable("space_record_blob");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceRepo", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("HashState")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.Property<string>("Rev")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Space");
+
+                    b.ToTable("space_repo");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceRepoOp", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Rev")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Index")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Cid")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Collection")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PreviousCid")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Rkey")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Space", "Rev", "Index");
+
+                    b.ToTable("space_repo_op");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceWriterNotification", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Rev")
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("Digest")
+                        .IsRequired()
+                        .HasColumnType("BLOB");
+
+                    b.HasKey("Space", "Rev");
+
+                    b.ToTable("space_writer_notification");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceRecordBlob", b =>
+                {
+                    b.HasOne("BlueNilePds.Pds.ActorStore.Db.SpaceRecord", null)
+                        .WithMany()
+                        .HasForeignKey("Space", "Collection", "Rkey")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 #pragma warning restore 612, 618
         }

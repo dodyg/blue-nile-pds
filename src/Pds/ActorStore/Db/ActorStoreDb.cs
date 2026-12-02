@@ -21,8 +21,26 @@ public class ActorStoreDb : DbContext
     public DbSet<Record> Records { get; set; }
     public DbSet<RepoBlock> RepoBlocks { get; set; }
 
+    public DbSet<SpaceRepo> SpaceRepos => Set<SpaceRepo>();
+    public DbSet<SpaceRecord> SpaceRecords => Set<SpaceRecord>();
+    public DbSet<SpaceRecordBlob> SpaceRecordBlobs => Set<SpaceRecordBlob>();
+    public DbSet<SpaceRepoOp> SpaceRepoOps => Set<SpaceRepoOp>();
+    public DbSet<SpaceWriterNotification> SpaceWriterNotifications => Set<SpaceWriterNotification>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<SpaceRepo>().HasKey(repo => repo.Space);
+        modelBuilder.Entity<SpaceRecord>().HasKey(record => new { record.Space, record.Collection, record.Rkey });
+        modelBuilder.Entity<SpaceRepoOp>().HasKey(op => new { op.Space, op.Rev, op.Index });
+        modelBuilder.Entity<SpaceWriterNotification>().HasKey(row => new { row.Space, row.Rev });
+
+        var spaceBlob = modelBuilder.Entity<SpaceRecordBlob>();
+        spaceBlob.HasKey(blob => new { blob.Space, blob.Collection, blob.Rkey, blob.BlobCid });
+        spaceBlob.HasIndex(blob => blob.BlobCid);
+        spaceBlob.HasOne<SpaceRecord>().WithMany()
+            .HasForeignKey(blob => new { blob.Space, blob.Collection, blob.Rkey })
+            .OnDelete(DeleteBehavior.Cascade);
+
         // repo_root_pkey = {did}
         modelBuilder.Entity<RepoRoot>().HasKey(rr => rr.Did);
 

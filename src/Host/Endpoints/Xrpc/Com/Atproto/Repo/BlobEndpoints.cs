@@ -1,4 +1,4 @@
-using BlueNilePds.Pds.ActorStore;
+﻿using BlueNilePds.Pds.ActorStore;
 using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Middleware;
@@ -54,7 +54,7 @@ public static class BlobEndpoints
         var (blob, shouldMoveToPermanent) = await actorRepo.TransactRepoAsync<(Blob blob, bool shouldMoveToPermanent)>(async repo =>
         {
             var alreadyExisting = await actorRepo.Repo.Blob.GetBlobAsync(blobMetaData.Cid);
-            var blobReferences = await actorRepo.Repo.Blob.GetRecordsForBlobAsync(blobMetaData.Cid);
+            var isReferenced = await actorRepo.Repo.Blob.HasBlobReferencesAsync(blobMetaData.Cid);
 
             if (alreadyExisting is not null)
             {
@@ -72,13 +72,13 @@ public static class BlobEndpoints
                 {
                     await actorRepo.Repo.Blob.UpdateBlobAsync(blobMetaData.Cid, b =>
                     {
-                        b.Status = blobReferences.Count > 0 ? BlobStatus.Permanent : BlobStatus.Temporary;
+                        b.Status = isReferenced ? BlobStatus.Permanent : BlobStatus.Temporary;
                         b.TempKey = key;
                         b.MimeType = blobMetaData.MimeType;
                         b.Size = (int)blobMetaData.Size;
                         b.CreatedAt = DateTime.UtcNow;
                     });
-                    return (alreadyExisting, blobReferences.Count > 0);
+                    return (alreadyExisting, isReferenced);
                 }
             }
             else
@@ -89,11 +89,11 @@ public static class BlobEndpoints
                     MimeType = blobMetaData.MimeType,
                     Size = (int)blobMetaData.Size,
                     TempKey = key,
-                    Status = blobReferences.Count > 0 ? BlobStatus.Permanent : BlobStatus.Temporary,
+                    Status = isReferenced ? BlobStatus.Permanent : BlobStatus.Temporary,
                     CreatedAt = DateTime.UtcNow
                 };
                 await actorRepo.Repo.Blob.SaveBlobRecordAsync(newBlob);
-                return (newBlob, blobReferences.Count > 0);
+                return (newBlob, isReferenced);
             }
         });
 

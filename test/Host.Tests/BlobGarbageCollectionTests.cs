@@ -1,4 +1,4 @@
-using BlueNilePds.Core.CID;
+﻿using BlueNilePds.Core.CID;
 using BlueNilePds.Host.Services;
 using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Pds.BlobStore;
@@ -60,21 +60,18 @@ public class BlobGarbageCollectionTests
                 await empty.Database.MigrateAsync();
             }
 
-            var blobLocation = Path.Combine(tempRoot, "blobs");
-            var blobDidDir = Path.Combine(blobLocation, Did);
-            Directory.CreateDirectory(blobDidDir);
-            foreach (var cid in new[] { orphanTempCid, orphanPermCid, referencedCid, freshTempCid })
+            var factory = new BlobStoreFactory(new DiskBlobstoreConfig
             {
-                await File.WriteAllTextAsync(Path.Combine(blobDidDir, cid), "blob-bytes");
-            }
+                Location = Path.Combine(tempRoot, "blobs"),
+                TempLocation = Path.Combine(tempRoot, "temp")
+            });
+            var blobStore = factory.Create(Did);
+            foreach (var cid in new[] { orphanTempCid, orphanPermCid, referencedCid, freshTempCid })
+                await blobStore.PutPermanentAsync(Cid.FromString(cid), "blob-bytes"u8.ToArray());
 
             var services = new ServiceCollection();
             services.AddSingleton(new ActorStoreConfig { Directory = actorsDir });
-            services.AddSingleton(new BlobStoreFactory(new DiskBlobstoreConfig
-            {
-                Location = blobLocation,
-                TempLocation = Path.Combine(tempRoot, "temp")
-            }));
+            services.AddSingleton(factory);
             await using var provider = services.BuildServiceProvider();
             var svc = new BlobGarbageCollectionService(provider, NullLogger<BlobGarbageCollectionService>.Instance);
 
@@ -89,10 +86,10 @@ public class BlobGarbageCollectionTests
                 await Assert.That(remaining.Contains(freshTempCid)).IsTrue();
             }
 
-            await Assert.That(File.Exists(Path.Combine(blobDidDir, orphanTempCid))).IsFalse();
-            await Assert.That(File.Exists(Path.Combine(blobDidDir, orphanPermCid))).IsFalse();
-            await Assert.That(File.Exists(Path.Combine(blobDidDir, referencedCid))).IsTrue();
-            await Assert.That(File.Exists(Path.Combine(blobDidDir, freshTempCid))).IsTrue();
+            await Assert.That(async () => await blobStore.GetBytesAsync(Cid.FromString(orphanTempCid))).Throws<BlobNotFoundException>();
+            await Assert.That(async () => await blobStore.GetBytesAsync(Cid.FromString(orphanPermCid))).Throws<BlobNotFoundException>();
+            await Assert.That((await blobStore.GetBytesAsync(Cid.FromString(referencedCid))).Length).IsEqualTo(10);
+            await Assert.That((await blobStore.GetBytesAsync(Cid.FromString(freshTempCid))).Length).IsEqualTo(10);
         }
         finally
         {

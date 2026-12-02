@@ -1,4 +1,5 @@
 ﻿using BlueNilePds.Core.CID;
+using BlueNilePds.Core.Crypto;
 using BlueNilePds.Core.Repo;
 
 namespace BlueNilePds.Pds.BlobStore;
@@ -8,6 +9,8 @@ public class DiskBlobStore : IBlobStore
     public string Did { get; }
     public string TempLocation { get; }
     public string Location { get; }
+    private readonly string _actorDirectory;
+
     public DiskBlobStore(
         string did,
         string tempLocation,
@@ -17,6 +20,8 @@ public class DiskBlobStore : IBlobStore
         if (did.Contains("..") || did.Contains('/') || did.Contains('\\'))
             throw new ArgumentException("Invalid DID: potential path traversal");
         Did = did;
+        // Windows reserves colons in paths and compares file names case-insensitively.
+        _actorDirectory = OperatingSystem.IsWindows() ? Utils.Sha256Hex(did) : did;
         TempLocation = ExpandPath(tempLocation);
         Location = ExpandPath(location);
     }
@@ -34,21 +39,21 @@ public class DiskBlobStore : IBlobStore
 
     private void EnsureDirectory()
     {
-        var path = Path.Join(Location, Did);
+        var path = Path.Join(Location, _actorDirectory);
         Directory.CreateDirectory(path);
     }
 
     private void EnsureTemp()
     {
-        var path = Path.Join(TempLocation, Did);
+        var path = Path.Join(TempLocation, _actorDirectory);
         Directory.CreateDirectory(path);
     }
 
     private string GetStoredPath(Cid cid) =>
-        Path.Join(Location, Did, cid.ToString());
+        Path.Join(Location, _actorDirectory, cid.ToString());
 
     private string GetTempPath(string key) =>
-        Path.Join(TempLocation, Did, key);
+        Path.Join(TempLocation, _actorDirectory, key);
 
     private string GenKey() => Path.GetRandomFileName();
 
@@ -149,7 +154,7 @@ public class DiskBlobStore : IBlobStore
         var path = GetStoredPath(cid);
         if (!File.Exists(path))
         {
-            throw new Exception("Blob not found in permanent storage");
+            throw new BlobNotFoundException();
         }
 
         return await File.ReadAllBytesAsync(path);
@@ -160,7 +165,7 @@ public class DiskBlobStore : IBlobStore
         var path = GetStoredPath(cid);
         if (!File.Exists(path))
         {
-            throw new Exception("Blob not found in permanent storage");
+            throw new BlobNotFoundException();
         }
 
         return File.OpenRead(path);

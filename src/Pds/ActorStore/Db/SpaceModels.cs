@@ -1,0 +1,51 @@
+using System.ComponentModel.DataAnnotations.Schema;
+
+namespace BlueNilePds.Pds.ActorStore.Db;
+
+[Table("space_repo")]
+public sealed class SpaceRepo
+{
+    public required string Space { get; init; }
+    public required string Rev { get; set; }
+    public required byte[] HashState { get; set; }
+}
+
+[Table("space_record")]
+public sealed class SpaceRecord
+{
+    public required string Space { get; init; }
+    public required string Collection { get; init; }
+    public required string Rkey { get; init; }
+    public required string Cid { get; set; }
+    public required byte[] Content { get; set; }
+    public required string Rev { get; set; }
+}
+
+[Table("space_record_blob")]
+public sealed class SpaceRecordBlob
+{
+    public required string Space { get; init; }
+    public required string Collection { get; init; }
+    public required string Rkey { get; init; }
+    public required string BlobCid { get; init; }
+}
+
+[Table("space_repo_op")]
+public sealed class SpaceRepoOp
+{
+    public required string Space { get; init; }
+    public required string Rev { get; init; }
+    public required int Index { get; init; }
+    public required string Collection { get; init; }
+    public required string Rkey { get; init; }
+    public string? PreviousCid { get; init; }
+    public string? Cid { get; init; }
+}
+
+[Table("space_writer_notification")]
+public sealed class SpaceWriterNotification
+{
+    public required string Space { get; init; }
+    public required string Rev { get; init; }
+    public required byte[] Digest { get; init; }
+}
