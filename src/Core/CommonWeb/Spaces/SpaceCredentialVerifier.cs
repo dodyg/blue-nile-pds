@@ -42,7 +42,7 @@ public sealed partial class SpaceCredentialVerifier(TimeProvider clock)
     {
         var parsed = ParseToken(token, "atproto-space-delegation+jwt");
         if (parsed is null || !SpaceReference.IsDid(parsed.Issuer) ||
-            parsed.Subject != expectedSpace.ToString() || parsed.Audience != expectedSpace.Authority + "#atproto_pds" ||
+            parsed.Id.Length > 256 || parsed.Subject != expectedSpace.ToString() || parsed.Audience != expectedSpace.Authority + "#atproto_pds" ||
             !await VerifyIssuerAsync(parsed, resolveSigningKey, cancellationToken) ||
             !await consumeOnce(parsed.Issuer, parsed.Id, parsed.Expires, cancellationToken))
             return null;

@@ -39,7 +39,7 @@ public sealed partial record SpaceReference
     internal static bool IsDid(string value) =>
         value.Length > 0 && !value.EndsWith('\n') && ATDid.IsValid(value);
 
-    internal static bool IsNsid(string value) =>
+    public static bool IsNsid(string value) =>
         value.Length <= 317 && NsidPattern().IsMatch(value);
 
     internal static bool IsKey(string value) =>

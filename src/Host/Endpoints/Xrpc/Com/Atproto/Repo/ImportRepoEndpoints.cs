@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using BlueNilePds.Pds.ActorStore;
 using BlueNilePds.Pds.ActorStore.Db;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Middleware;
 using Microsoft.EntityFrameworkCore;
@@ -119,6 +120,7 @@ public static class ImportRepoEndpoints
                 }
                 else if (node is Leaf leaf)
                 {
+                    SpaceWriterRepository.AssertUserCollection(leaf.Key.Split('/', 2)[0]);
                     if (!blockMap.Has(leaf.Value))
                     {
                         throw new XRPCError(new InvalidRequestErrorDetail($"Missing leaf block: {leaf.Value}"));

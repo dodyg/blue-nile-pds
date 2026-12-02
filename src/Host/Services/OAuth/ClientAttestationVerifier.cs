@@ -1,7 +1,6 @@
 using System.Text.Json;
 using BlueNilePds.Core.CommonWeb.Spaces;
 using BlueNilePds.Pds.AccountManager.Db;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
@@ -57,12 +56,8 @@ public sealed class ClientAttestationVerifier(PublicMetadataClient metadata, Acc
             if (!validation.IsValid)
                 return null;
 
-            await db.Database.ExecuteSqlInterpolatedAsync(
-                $"DELETE FROM space_attestation_replay WHERE Expires <= {now - 5}", cancellationToken);
-            var inserted = await db.Database.ExecuteSqlInterpolatedAsync(
-                $"INSERT INTO space_attestation_replay (ClientId, TokenId, Expires) VALUES ({clientId}, {jwt.Id}, {expires}) ON CONFLICT (ClientId, TokenId) DO NOTHING",
-                cancellationToken);
-            return inserted == 1 ? clientId : null;
+            return await SpaceAssertionReplay.TryConsumeAsync(db, clientId, jwt.Id, expires, clock, cancellationToken)
+                ? clientId : null;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

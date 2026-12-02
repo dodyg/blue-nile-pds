@@ -39,9 +39,10 @@ public sealed class SpaceWriterRepository
         CancellationToken cancellationToken = default)
     {
         if (writes.Count == 0)
-            throw new XRPCError(new InvalidRequestErrorDetail("At least one space write is required."));
+            throw new XRPCError(new InvalidRequestErrorDetail("Expected one or more space writes."));
+        foreach (var write in writes)
+            AssertUserCollection(write.Uri.Collection);
 
-        var space = reference.ToString();
         if (_db.ChangeTracker.HasChanges())
             throw new InvalidOperationException("Space writes require a clean actor context.");
 
@@ -49,45 +50,63 @@ public sealed class SpaceWriterRepository
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            var repo = await _db.SpaceRepos.FindAsync([space], cancellationToken);
-            var rev = TID.NextStr(repo?.Rev);
-            var hash = new SpaceSetHash(repo?.HashState);
-            var temporaryBlobs = new HashSet<string>(StringComparer.Ordinal);
-
-            for (var index = 0; index < writes.Count; index++)
-                await ApplyWriteAsync(reference, rev, index, hash, writes[index], temporaryBlobs, cancellationToken);
-
-            foreach (var cid in temporaryBlobs)
-            {
-                if (await _db.SpaceRecordBlobs.AnyAsync(blob => blob.Space == space && blob.BlobCid == cid, cancellationToken))
-                {
-                    var blob = await _db.Blobs.FindAsync([cid], cancellationToken);
-                    await _blobs.BlobStore.MakePermanentAsync(blob!.TempKey!, Cid.FromString(cid));
-                    blob.Status = BlobStatus.Permanent;
-                }
-            }
-
-            if (repo is null)
-                _db.SpaceRepos.Add(new SpaceRepo { Space = space, Rev = rev, HashState = hash.GetState() });
-            else
-            {
-                repo.Rev = rev;
-                repo.HashState = hash.GetState();
-            }
-
-            var digest = hash.GetDigest();
-            _db.SpaceWriterNotifications.Add(new SpaceWriterNotification { Space = space, Rev = rev, Digest = digest });
-            await _db.SaveChangesAsync(cancellationToken);
+            var commit = await ApplyWithinTransactionAsync(reference, writes, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-
-            return new DefsCommit { Space = space, Repo = _did, Rev = rev, Data = digest, Ver = 1 };
+            return commit;
         }
         catch
         {
-            // The transaction disposes and rolls back prior operations in the batch.
             _db.ChangeTracker.Clear();
             throw;
         }
+    }
+
+    public const string PolicyCollection = "com.atproto.space.policy";
+    public const string MemberCollection = "com.atproto.memberspace.member";
+
+    public static void AssertUserCollection(string collection)
+    {
+        if (collection is PolicyCollection or MemberCollection)
+            throw new XRPCError(new InvalidRequestErrorDetail("Only the space authority service can publish policy and membership records."));
+    }
+
+    internal async Task<DefsCommit> ApplyWithinTransactionAsync(SpaceReference reference, IReadOnlyList<SpaceWrite> writes,
+        CancellationToken cancellationToken)
+    {
+        if (_db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("A space write requires an active transaction.");
+
+        var space = reference.ToString();
+        var repo = await _db.SpaceRepos.FindAsync([space], cancellationToken);
+        var rev = TID.NextStr(repo?.Rev);
+        var hash = new SpaceSetHash(repo?.HashState);
+        var temporaryBlobs = new HashSet<string>(StringComparer.Ordinal);
+
+        for (var index = 0; index < writes.Count; index++)
+            await ApplyWriteAsync(reference, rev, index, hash, writes[index], temporaryBlobs, cancellationToken);
+
+        foreach (var cid in temporaryBlobs)
+        {
+            if (await _db.SpaceRecordBlobs.AnyAsync(blob => blob.Space == space && blob.BlobCid == cid, cancellationToken))
+            {
+                var blob = await _db.Blobs.FindAsync([cid], cancellationToken);
+                await _blobs.BlobStore.MakePermanentAsync(blob!.TempKey!, Cid.FromString(cid));
+                blob.Status = BlobStatus.Permanent;
+            }
+        }
+
+        if (repo is null)
+            _db.SpaceRepos.Add(new SpaceRepo { Space = space, Rev = rev, HashState = hash.GetState() });
+        else
+        {
+            repo.Rev = rev;
+            repo.HashState = hash.GetState();
+        }
+
+        var digest = hash.GetDigest();
+        _db.SpaceWriterNotifications.Add(new SpaceWriterNotification { Space = space, Rev = rev, Digest = digest });
+        await _db.SaveChangesAsync(cancellationToken);
+        return new DefsCommit { Space = space, Repo = _did, Rev = rev, Data = digest, Ver = 1 };
     }
 
     public Task<SpaceRecord?> GetRecordAsync(SpaceRecordUri uri, CancellationToken cancellationToken = default)

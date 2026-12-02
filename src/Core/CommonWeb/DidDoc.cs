@@ -1,4 +1,4 @@
-﻿namespace BlueNilePds.Core.CommonWeb;
+namespace BlueNilePds.Core.CommonWeb;
 
 public class DidDoc
 {
@@ -49,7 +49,8 @@ public class DidDoc
             var docIdKeyId = $"{doc.Id}#{keyId}";
             foreach (var verificationMethod in doc.VerificationMethod)
             {
-                var itemId = verificationMethod.Id;
+                if (verificationMethod?.Id is not { Length: > 0 } itemId)
+                    continue;
                 if (itemId[0] == '#')
                 {
                     // itemId == $"#{keyId}"
@@ -102,7 +103,7 @@ public class DidDoc
 
     public static string? ValidateUrl(string url)
     {
-        if (!url.StartsWith("http://") && !url.StartsWith("https://"))
+        if (url is null || (!url.StartsWith("http://") && !url.StartsWith("https://")))
         {
             return null;
         }
@@ -129,7 +130,8 @@ public class DidDoc
             var docIdKeyId = $"{doc.Id}#{id}";
             foreach (var svc in doc.Service)
             {
-                var itemId = svc.Id;
+                if (svc?.Id is not { Length: > 0 } itemId)
+                    continue;
                 if (itemId[0] == '#')
                 {
                     // itemId == $"#{id}"

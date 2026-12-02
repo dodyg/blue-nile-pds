@@ -190,6 +190,45 @@ namespace BlueNilePds.Pds.ActorStore.Migrations
                     b.ToTable("repo_root");
                 });
 
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceAuthority", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Deleted")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PolicyJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Rev")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Space");
+
+                    b.ToTable("space_authority");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceMember", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Did")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Read")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("Write")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Space", "Did");
+
+                    b.ToTable("space_member");
+                });
+
             modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceRecord", b =>
                 {
                     b.Property<string>("Space")
@@ -239,6 +278,25 @@ namespace BlueNilePds.Pds.ActorStore.Migrations
                     b.ToTable("space_record_blob");
                 });
 
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceRegistration", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Endpoint")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Token")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Expires")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Space", "Endpoint", "Token");
+
+                    b.ToTable("space_registration");
+                });
+
             modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceRepo", b =>
                 {
                     b.Property<string>("Space")
@@ -285,6 +343,34 @@ namespace BlueNilePds.Pds.ActorStore.Migrations
                     b.HasKey("Space", "Rev", "Index");
 
                     b.ToTable("space_repo_op");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceWriter", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Did")
+                        .HasColumnType("TEXT");
+
+                    b.Property<byte[]>("Digest")
+                        .HasColumnType("BLOB");
+
+                    b.Property<bool>("Removed")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("RepoRev")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SpaceRev")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Space", "Did");
+
+                    b.HasIndex("Space", "SpaceRev");
+
+                    b.ToTable("space_writer");
                 });
 
             modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceWriterNotification", b =>

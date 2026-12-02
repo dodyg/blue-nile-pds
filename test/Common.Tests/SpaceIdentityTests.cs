@@ -95,6 +95,21 @@ public class SpaceIdentityTests
     }
 
     [Test]
+    public async Task ListingRequiresAGrantCoveringAllRequestedFiltersAsync()
+    {
+        const string account = "did:example:space";
+        const string spaceType = "com.example.forum";
+        var ownSpaces = SpacePermission.Parse("space:com.example.forum?action=read_self")!;
+        var specificSpace = SpacePermission.Parse("space:com.example.forum?skey=general&action=read")!;
+        var allSpaces = SpacePermission.Parse("space:*?authority=*&action=read")!;
+        await Assert.That(ownSpaces.AllowsListing(account, account, spaceType)).IsTrue();
+        await Assert.That(ownSpaces.AllowsListing(account, null, spaceType)).IsFalse();
+        await Assert.That(ownSpaces.AllowsListing(account, account, null)).IsFalse();
+        await Assert.That(specificSpace.AllowsListing(account, account, spaceType)).IsFalse();
+        await Assert.That(allSpaces.AllowsListing(account, null, null)).IsTrue();
+    }
+
+    [Test]
     public async Task ResponseMacsMatchReferenceHeadersAsync()
     {
         var vector = await ReadVectorAsync();

@@ -8,6 +8,7 @@ using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Moderation;
 using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Repo;
 using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Server;
 using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Sync;
+using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Space;
 using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Temp;
 using BlueNilePds.Host.Endpoints.Xrpc.Dev.Nomadlife.Blog;
 using BlueNilePds.Host.Endpoints.Xrpc.Africa.Bsky;
@@ -130,6 +131,8 @@ public static class EndpointRegistration
         var appGroup = xrpc.MapGroup("").WithTags("App");
         appGroup.MapGetPreferencesEndpoints();
         appGroup.MapPutPreferencesEndpoints();
+
+        xrpc.MapSpaceAuthorityEndpoints();
 
         // AppViewProxy must be registered LAST — its catchall {nsid} must not override specific routes
         xrpc.MapAppViewProxyEndpoints();

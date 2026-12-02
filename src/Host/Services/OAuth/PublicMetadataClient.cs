@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BlueNilePds.Core.CommonWeb;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 
 namespace BlueNilePds.Host.Services.OAuth;
@@ -12,14 +13,17 @@ public sealed class PublicMetadataClient(HttpClient client)
             HostNameType: UriHostNameType.Dns } && uri.IdnHost.TrimEnd('.').Contains('.') &&
         !uri.IdnHost.TrimEnd('.').EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
 
-    public async Task<byte[]> GetAsync(Uri uri, int limit, CancellationToken cancellationToken)
+    public async Task<byte[]> GetAsync(Uri uri, int limit, CancellationToken cancellationToken, string? serviceToken = null)
     {
         if (!IsPublicHttps(uri))
             throw new HttpRequestException("Expected a public HTTPS endpoint.");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
-        using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        if (serviceToken is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", serviceToken);
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength > limit)
             throw new HttpRequestException("Public metadata was unavailable or oversized.");
 

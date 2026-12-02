@@ -21,6 +21,11 @@ public class ActorStoreDb : DbContext
     public DbSet<Record> Records { get; set; }
     public DbSet<RepoBlock> RepoBlocks { get; set; }
 
+    public DbSet<SpaceAuthority> SpaceAuthorities => Set<SpaceAuthority>();
+    public DbSet<SpaceMember> SpaceMembers => Set<SpaceMember>();
+    public DbSet<SpaceWriter> SpaceWriters => Set<SpaceWriter>();
+    public DbSet<SpaceRegistration> SpaceRegistrations => Set<SpaceRegistration>();
+
     public DbSet<SpaceRepo> SpaceRepos => Set<SpaceRepo>();
     public DbSet<SpaceRecord> SpaceRecords => Set<SpaceRecord>();
     public DbSet<SpaceRecordBlob> SpaceRecordBlobs => Set<SpaceRecordBlob>();

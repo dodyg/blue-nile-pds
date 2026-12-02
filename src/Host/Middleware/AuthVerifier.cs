@@ -246,6 +246,7 @@ public class AuthVerifier
                 Did = validated.Did,
                 Scope = validated.Scope,
                 SpaceGrants = spaceGrants,
+                IsOAuth = true,
                 Audience = validated.Audience,
                 IsPrivileged = false
             }, validated.Token);
@@ -1017,6 +1018,7 @@ public class AuthVerifier
         public required string? Audience { get; init; }
         public required bool IsPrivileged { get; init; }
         public string Type => "access";
+        public bool IsOAuth { get; init; }
         public IReadOnlyList<string> SpaceGrants { get; init; } = [];
     }
 
