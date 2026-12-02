@@ -1,3 +1,4 @@
+using BlueNilePds.Core.CommonWeb.Spaces;
 using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Host.Middleware;
 using BlueNilePds.Host.Configuration;
@@ -20,7 +21,7 @@ public static class OAuthAuthorizeEndpoints
 
     private static async Task<IResult> AuthorizeAsync(
         HttpContext context,
-        OAuthSessionStore sessionStore,
+        OAuthSessionStore sessionStore, SpacePermissionResolver spacePermissions,
         AccountRepository accountRepository,
         ServiceConfig serviceConfig,
         SecretsConfig secretsConfig,
@@ -58,13 +59,23 @@ public static class OAuthAuthorizeEndpoints
             return Results.BadRequest(new { error = "unsupported_response_type", error_description = "Only 'code' response type is supported" });
 
         scope ??= "atproto";
+        ResolvedSpacePermissions permissions;
+        try
+        {
+            permissions = await spacePermissions.ResolveAsync(scope, context.RequestAborted);
+        }
+        catch (Exception ex) when (!context.RequestAborted.IsCancellationRequested && ex is not OutOfMemoryException)
+        {
+            return Results.BadRequest(new { error = "invalid_scope", error_description = "Could not resolve a requested permission" });
+        }
+
         code_challenge_method ??= "S256";
         if (code_challenge_method != "S256")
             return Results.BadRequest(new { error = "invalid_request", error_description = "Only S256 code_challenge_method is supported" });
 
         var auth = sessionStore.CreateAuthorization(
             client_id, redirect_uri, scope, state ?? "",
-            code_challenge, code_challenge_method, login_hint);
+            code_challenge, code_challenge_method, login_hint, permissions);
 
         var verifier = context.Request.Headers["Authorization"].FirstOrDefault();
         string? did = null;
@@ -83,16 +94,16 @@ public static class OAuthAuthorizeEndpoints
         }
 
         var isTrustedClient = trustedClientIds.Contains(client_id);
-        if (!isTrustedClient && string.Equals(prompt, "none", StringComparison.Ordinal))
+        if ((!isTrustedClient || permissions.RequiresConsent) && string.Equals(prompt, "none", StringComparison.Ordinal))
         {
             return Results.BadRequest(new
             {
                 error = "consent_required",
-                error_description = "Public clients must complete interactive consent"
+                error_description = "This request requires interactive consent"
             });
         }
 
-        if (did != null && isTrustedClient)
+        if (did != null && isTrustedClient && !permissions.RequiresConsent)
         {
             var oauthCode = sessionStore.IssueCode(auth.Id, did, scope);
             var redirectParams = new Dictionary<string, string?>
@@ -110,6 +121,8 @@ public static class OAuthAuthorizeEndpoints
             authorization_id = auth.Id,
             client_id = auth.ClientId,
             scope = auth.Scope,
+            space_permissions = permissions.Grants,
+            permission_sets = permissions.Sets,
             login_hint = auth.LoginHint
         });
     }
@@ -133,6 +146,12 @@ public static class OAuthAuthorizeEndpoints
         var accessOutput = context.GetAuthOutput();
         var did = accessOutput.AccessCredentials.Did;
 
+        var requestsSpaceAccess = authSession.SpacePermissions?.RequiresConsent == true;
+        if (requestsSpaceAccess && (!request.ApproveSpacePermissions ||
+            accessOutput.AccessCredentials.Scope != AuthVerifier.ScopeMap[AuthVerifier.AuthScope.Access] ||
+            !string.Equals(context.Request.Headers.Authorization.ToString().Split(' ', 2)[0], "Bearer", StringComparison.OrdinalIgnoreCase)))
+            return Results.BadRequest(new { error = "consent_required", error_description = "Spaces permissions require explicit account consent" });
+
         var oauthCode = sessionStore.IssueCode(authSession.Id, did, authSession.Scope);
 
         var redirectParams = new Dictionary<string, string?>
@@ -146,4 +165,4 @@ public static class OAuthAuthorizeEndpoints
     }
 }
 
-public record ConsentRequest(string AuthorizationId);
+public record ConsentRequest(string AuthorizationId, bool ApproveSpacePermissions = false);

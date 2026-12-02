@@ -1,7 +1,8 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using BlueNilePds.Core.CID;
 using BlueNilePds.Core.Common;
 using BlueNilePds.Core.Crypto.Secp256k1;
+using BlueNilePds.Core.Crypto;
 using Multiformats.Codec;
 using Multiformats.Hash;
 using PeterO.Cbor;
@@ -186,11 +187,43 @@ public static class Consumer
         return Cid.NewV1((ulong)MulticodecCode.MerkleDAGCBOR, hash);
     }
 
+    /// <summary>Authenticates a record inclusion proof against the DID's repository signing key.</summary>
+    public static async Task<CBORObject> ReadVerifiedRecordAsync(byte[] car, string did, string signingKey, string path)
+    {
+        var (header, blocks) = ParseCar(car);
+        if (header.Roots.Count != 1)
+            throw new RepoException("A record proof must contain one root.");
+
+        await VerifyIncomingCarBlocksAsync(blocks);
+        var map = new BlockMap();
+        foreach (var block in blocks)
+            map.Set(block.Cid, block.Bytes);
+
+        var commit = Commit.FromCborObject(CBORObject.DecodeFromBytes(
+            map.Get(header.Roots[0]) ?? throw new RepoException("The proof has no root commit.")));
+        var unsigned = new UnsignedCommit(commit.Did, commit.Data, commit.Rev, commit.Prev);
+        var bytes = CanonicalDagCbor.Encode(unsigned.ToCborObject());
+        var valid = signingKey.StartsWith("did:key:zDna", StringComparison.Ordinal)
+            ? P256Keys.VerifySignature(signingKey, bytes, commit.Sig)
+            : Verify.VerifySignature(signingKey, bytes, commit.Sig, null, Const.SECP256K1_JWT_ALG);
+        if (commit.Did != did || !valid)
+            throw new RepoException("The record proof has an invalid commit signature.");
+
+        var tree = MST.MST.Load(new MemoryBlockStore(map), commit.Data);
+        var record = await tree.GetAsync(path);
+        if (record is null || map.Get(record.Value) is not { } content)
+            throw new RepoException("The requested record is absent from the proof.");
+
+        return CBORObject.DecodeFromBytes(content);
+    }
+
     private static (CarHeader header, List<CarBlock> blocks) ParseCar(byte[] carBytes)
     {
         // Minimal CAR parser for verification
         var offset = 0;
         var headerLength = ReadVarInt(carBytes, ref offset);
+        if (headerLength == 0 || headerLength > carBytes.Length - offset)
+            throw new RepoException("Invalid CAR header length.");
         var headerBytes = carBytes.AsSpan(offset, headerLength);
         offset += headerLength;
 
@@ -201,7 +234,7 @@ public static class Consumer
             var rootsArr = headerCbor["roots"];
             for (var i = 0; i < rootsArr.Count; i++)
             {
-                roots.Add(Cid.ReadBytes(rootsArr[i].GetByteString()));
+                roots.Add(Cid.FromCBOR(rootsArr[i]));
             }
         }
 
@@ -209,7 +242,8 @@ public static class Consumer
         while (offset < carBytes.Length)
         {
             var blockLength = ReadVarInt(carBytes, ref offset);
-            if (blockLength == 0) break;
+            if (blockLength == 0 || blockLength > carBytes.Length - offset)
+                throw new RepoException("Invalid CAR block length.");
             var blockData = carBytes.AsSpan(offset, blockLength);
             offset += blockLength;
 
@@ -222,39 +256,39 @@ public static class Consumer
         return (new CarHeader(roots), blocks);
     }
 
-    private static int ReadVarInt(byte[] data, ref int offset)
+    private static int ReadVarInt(ReadOnlySpan<byte> data, ref int offset)
     {
-        int value = 0, shift = 0;
-        while (offset < data.Length)
+        uint value = 0;
+        for (var shift = 0; shift <= 28 && offset < data.Length; shift += 7)
         {
-            var b = data[offset++];
-            value |= (b & 0x7F) << shift;
-            if ((b & 0x80) == 0) break;
-            shift += 7;
+            var next = data[offset++];
+            if (shift == 28 && next > 7)
+                break;
+            value |= (uint)(next & 0x7f) << shift;
+            if ((next & 0x80) == 0)
+                return (int)value;
         }
-        return value;
+
+        throw new RepoException("Invalid CAR variable-length integer.");
     }
 
     private static int ReadCidLength(ReadOnlySpan<byte> blockData)
     {
-        if (blockData.Length < 2) return blockData.Length;
-        var version = blockData[0];
-        if (version == 0x01)
+        var offset = 0;
+        var version = ReadVarInt(blockData, ref offset);
+        if (version == 1)
         {
-            var codec = blockData[1];
-            if (codec == 0x55)
-            {
-                if (blockData.Length < 4) return blockData.Length;
-                return 4 + blockData[3];
-            }
-            if (blockData.Length < 3) return blockData.Length;
-            return 3 + blockData[2];
+            _ = ReadVarInt(blockData, ref offset); // content codec
+            _ = ReadVarInt(blockData, ref offset); // multihash codec
         }
-        if (version == 0x12 || version == 0x55)
+        else if (version != 0x12)
         {
-            if (blockData.Length < 3) return blockData.Length;
-            return 3 + blockData[2];
+            throw new RepoException("Unsupported CAR block CID version.");
         }
-        return blockData.Length;
+
+        var digest = ReadVarInt(blockData, ref offset);
+        if (digest == 0 || digest > blockData.Length - offset)
+            throw new RepoException("Invalid CAR block CID length.");
+        return offset + digest;
     }
 }

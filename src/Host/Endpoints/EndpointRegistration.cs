@@ -1,4 +1,4 @@
-using BlueNilePds.Host.Configuration;
+﻿using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Endpoints.OAuth;
 using BlueNilePds.Host.Endpoints.Xrpc;
 using BlueNilePds.Host.Endpoints.Xrpc.App.Bsky.Actor;
@@ -38,6 +38,7 @@ public static class EndpointRegistration
 
         var adminApi = app.MapGroup("api/admin");
         adminApi.MapPendingAdminEndpoints();
+        adminApi.MapSpaceKemAdminEndpoints();
 
         var pending = app.MapGroup("api/pending");
         pending.MapPendingRegisterEndpoints();
@@ -107,6 +108,7 @@ public static class EndpointRegistration
         server.MapRequestPasswordResetEndpoints();
         server.MapResetPasswordEndpoints();
         server.MapReserveSigningKeyEndpoints();
+        server.MapReserveKemKeyEndpoints();
         server.MapGetServiceAuthEndpoints();
 
         var sync = xrpc.MapGroup("").WithTags("Sync");

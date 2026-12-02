@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using BlueNilePds.Pds.AccountManager;
@@ -235,11 +235,17 @@ public class AuthVerifier
 
             var requestUrl = $"{_config.PublicUrl}{ctx.Request.Path}{ctx.Request.QueryString}";
             ValidateDpopProof(dpopProof, validated.Payload, ctx.Request.Method, requestUrl);
+            using var claims = JsonDocument.Parse(validated.Payload);
+            var spaceGrants = claims.RootElement.GetProperty("iss").GetString() == _config.PublicUrl &&
+                claims.RootElement.TryGetProperty("space_grants", out var grants) && grants.ValueKind == JsonValueKind.String
+                    ? grants.GetString()!.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    : [];
 
             return new AccessOutput(new AccessCredentials
             {
                 Did = validated.Did,
                 Scope = validated.Scope,
+                SpaceGrants = spaceGrants,
                 Audience = validated.Audience,
                 IsPrivileged = false
             }, validated.Token);
@@ -1011,6 +1017,7 @@ public class AuthVerifier
         public required string? Audience { get; init; }
         public required bool IsPrivileged { get; init; }
         public string Type => "access";
+        public IReadOnlyList<string> SpaceGrants { get; init; } = [];
     }
 
     public record RefreshCredentials : IAuthCredentials

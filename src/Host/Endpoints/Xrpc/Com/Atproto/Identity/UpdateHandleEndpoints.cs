@@ -1,3 +1,4 @@
+﻿using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.AccountManager.Db;
 using BlueNilePds.Host.Middleware;
@@ -28,7 +29,7 @@ public static class UpdateHandleEndpoints
         ServiceConfig serviceConfig,
         SequencerRepository sequencer,
         ILogger<Program> logger,
-        IDidCache didCache)
+        IDidCache didCache, ActorKemKeys kemKeys)
     {
         var auth = context.GetAuthOutput();
         var did = auth.AccessCredentials.Did;
@@ -53,7 +54,7 @@ public static class UpdateHandleEndpoints
                 serviceConfig.PublicUrl,
                 [secretsConfig.PlcRotationKey.Did()],
                 prevCid,
-                secretsConfig.PlcRotationKey);
+                secretsConfig.PlcRotationKey, kemKeys.GetPublicKey(did));
             await plcClient.SendOperationAsync(did, op);
         }
         catch (Exception e)

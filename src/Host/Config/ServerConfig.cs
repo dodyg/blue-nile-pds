@@ -1,4 +1,5 @@
-﻿using System.ComponentModel.DataAnnotations;
+﻿using Microsoft.AspNetCore.DataProtection;
+using System.ComponentModel.DataAnnotations;
 using System.Threading.Channels;
 using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.AccountManager.Db;
@@ -443,6 +444,18 @@ public record ServerConfig
         }
 
         services.AddSingleton<ReservedSigningKeyStore>();
+        services.AddDataProtection();
+        services.AddSingleton<ReservedKemKeyStore>();
+        services.AddScoped<BlueNilePds.Pds.ActorStore.Spaces.ActorKemKeys>();
+        services.AddSingleton(TimeProvider.System);
+        services.AddHttpClient<PublicMetadataClient>()
+            .ConfigurePrimaryHttpMessageHandler(PublicMetadataClient.CreateHandler);
+        services.AddScoped<ClientAttestationVerifier>();
+        services.AddScoped<SpaceKemEnrollment>();
+        services.AddMemoryCache();
+        services.AddScoped<ILexiconDocumentResolver, LexiconDocumentResolver>();
+        services.AddScoped<SpacePermissionResolver>();
+        services.AddSingleton<BlueNilePds.Core.CommonWeb.Spaces.SpaceCredentialVerifier>();
         services.AddScoped<EntrywayRelayService>();
 
         services.AddSingleton<BackgroundJobQueue>();

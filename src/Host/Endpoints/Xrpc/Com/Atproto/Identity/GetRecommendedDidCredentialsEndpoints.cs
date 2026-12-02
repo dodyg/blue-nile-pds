@@ -1,3 +1,5 @@
+﻿using BlueNilePds.Core.Crypto;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Pds.ActorStore;
 using BlueNilePds.Host.Middleware;
 using BlueNilePds.Pds.Config;
@@ -15,7 +17,7 @@ public static class GetRecommendedDidCredentialsEndpoints
     private static IResult Handle(
         HttpContext context,
         ActorRepositoryProvider actorRepositoryProvider,
-        SecretsConfig secretsConfig)
+        SecretsConfig secretsConfig, ActorKemKeys kemKeys)
     {
         var auth = context.GetAuthOutput();
         var did = auth.AccessCredentials.Did;
@@ -26,7 +28,12 @@ public static class GetRecommendedDidCredentialsEndpoints
         return Results.Ok(new
         {
             rotationKeys = new[] { rotationKeyDid },
-            signingKey = signingKey.Did()
+            signingKey = signingKey.Did(),
+            verificationMethods = new Dictionary<string, string>
+            {
+                ["atproto"] = signingKey.Did(),
+                [SpaceKem.VerificationMethod] = kemKeys.GetPendingKey(did) ?? kemKeys.EnsureLocalKey(did)
+            }
         });
     }
 }

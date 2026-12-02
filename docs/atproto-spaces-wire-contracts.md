@@ -37,3 +37,15 @@ Names in this table are relative to `com.atproto.space` unless fully qualified. 
 - Use `SpaceWireJson.Options` for generated Spaces JSON models. It writes Lexicon bytes as a `$bytes` object. Use its raw policy envelopes for create/update requests and get responses so a future policy discriminator survives decoding. Validate the raw policy and select the supported policy model in package 4. The published policy record requires the same open-union treatment when package 4 builds or reads such a record.
 - Use binary streaming for STAR request and response bodies. Use the existing CanonicalDagCbor encoder for deterministic writes. The generated CBOR reader accepts the reference commit, while the generated writer orders fields differently. The checked-in STAR fixture is a repo snapshot with a single canonical record. Archive processing and real credential verification are assigned to later packages.
 - Space declarations and permission sets are Lexicon documents. SpaceTypeDeclaration reads the resolved declaration and checks the NSID and default collections. Network resolution and grant evaluation belong with OAuth in package 3.
+
+## Identity operations
+
+The admin API uses the existing admin authorization. `POST /api/admin/spaces/kem/enroll` accepts an optional `limit` and `cursor`; pass the returned cursor to continue the same sweep. Pass `did` instead to retry or reconcile one active account. The PDS spaces out accounts within each batch.
+
+`POST /api/admin/spaces/kem/rotate` takes `did` and `expectedKemKey`. Use the currently published key as the expected value. Retry the same request after a transient failure. The staged private key stays on disk, and the PDS activates it after observing its public key in the DID document.
+
+For `controllerActionRequired`, the DID controller publishes the returned public key as `#atproto_kem` while preserving the other DID document entries. Run targeted enrollment again to confirm publication. `awaitingPublication` and `retry` also support targeted enrollment. For PLC accounts managed by the PDS, the operation preserves the existing signing key, service entries, aliases, and rotation keys.
+
+The OAuth authorization response includes `permission_sets` and `space_permissions` for consent. Submit `approveSpacePermissions: true` to the consent endpoint after showing the requested scope. Resolved Spaces entries travel in the issued access token, and refresh resolves the originally approved permission sets again. A token issued before explicit Spaces consent requires reauthorization before obtaining expanded grants.
+
+The authority service can call `ClientAttestationVerifier` before evaluating app-gated access. It resolves client metadata and JWKS over HTTPS, verifies the signed assertion and authority audience, and records single-use token IDs in the account database.

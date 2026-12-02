@@ -1,4 +1,4 @@
-using BlueNilePds.Host.Middleware;
+﻿using BlueNilePds.Host.Middleware;
 using BlueNilePds.Host.Services;
 using BlueNilePds.Pds.Xrpc;
 
@@ -28,7 +28,10 @@ public static class GetServiceAuthEndpoints
         "com.atproto.server.requestEmailConfirmation",
         "com.atproto.server.requestEmailUpdate",
         "com.atproto.server.revokeAppPassword",
-        "com.atproto.server.updateEmail"
+        "com.atproto.server.updateEmail",
+        "com.atproto.space.notifyRepoUpdate",
+        "com.atproto.space.notifyCredentialsRevoked",
+        "com.atproto.managedspace.checkAccess"
     };
 
     public static RouteGroupBuilder MapGetServiceAuthEndpoints(this RouteGroupBuilder group)
