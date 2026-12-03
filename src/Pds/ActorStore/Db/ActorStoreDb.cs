@@ -25,6 +25,7 @@ public class ActorStoreDb : DbContext
     public DbSet<SpaceMember> SpaceMembers => Set<SpaceMember>();
     public DbSet<SpaceWriter> SpaceWriters => Set<SpaceWriter>();
     public DbSet<SpaceRegistration> SpaceRegistrations => Set<SpaceRegistration>();
+    public DbSet<SpaceSyncDelivery> SpaceSyncDeliveries => Set<SpaceSyncDelivery>();
 
     public DbSet<SpaceCredentialRevocation> SpaceCredentialRevocations => Set<SpaceCredentialRevocation>();
     public DbSet<SpaceRepo> SpaceRepos => Set<SpaceRepo>();

@@ -2,6 +2,7 @@ using System.Text.Json;
 using BlueNilePds.Core.CommonWeb;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Net.Sockets;
 
 namespace BlueNilePds.Host.Services.OAuth;
@@ -13,19 +14,29 @@ public sealed class PublicMetadataClient(HttpClient client)
             HostNameType: UriHostNameType.Dns } && uri.IdnHost.TrimEnd('.').Contains('.') &&
         !uri.IdnHost.TrimEnd('.').EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
 
-    public async Task<byte[]> GetAsync(Uri uri, int limit, CancellationToken cancellationToken, string? serviceToken = null)
+    public Task<byte[]> GetAsync(Uri uri, int limit, CancellationToken cancellationToken, string? serviceToken = null) =>
+        SendAsync(HttpMethod.Get, uri, null, limit, cancellationToken, serviceToken);
+
+    public Task<byte[]> PostAsync(Uri uri, object body, int limit, CancellationToken cancellationToken, string? serviceToken = null) =>
+        SendAsync(HttpMethod.Post, uri, JsonContent.Create(body, options: BlueNilePds.Core.CommonWeb.Spaces.SpaceWireJson.Options),
+            limit, cancellationToken, serviceToken);
+
+    private async Task<byte[]> SendAsync(HttpMethod method, Uri uri, HttpContent? content, int limit,
+        CancellationToken cancellationToken, string? serviceToken)
     {
+        using var request = new HttpRequestMessage(method, uri) { Content = content };
         if (!IsPublicHttps(uri))
             throw new HttpRequestException("Expected a public HTTPS endpoint.");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(8));
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         if (serviceToken is not null)
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", serviceToken);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-        if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength > limit)
-            throw new HttpRequestException("Public metadata was unavailable or oversized.");
+        if (method == HttpMethod.Get ? response.StatusCode != HttpStatusCode.OK : !response.IsSuccessStatusCode)
+            throw new HttpRequestException("The public HTTPS service refused the request.", null, response.StatusCode);
+        if (response.Content.Headers.ContentLength > limit)
+            throw new HttpRequestException("The public HTTPS response exceeded its size limit.");
 
         await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
         using var bytes = new MemoryStream();

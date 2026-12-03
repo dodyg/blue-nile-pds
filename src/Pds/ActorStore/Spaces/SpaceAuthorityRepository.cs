@@ -15,7 +15,7 @@ public sealed record SpaceListing(string Space,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SpaceRev);
 public sealed record SpaceMemberChange(string Did, bool? Read, bool? Write);
 
-public sealed class SpaceAuthorityRepository(ActorStoreDb db, string did, SpaceWriterRepository repo)
+public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did, SpaceWriterRepository repo)
 {
     public Task CreateAsync(SpaceReference reference, AuthorityPolicy policy, CancellationToken ct) =>
         MutateAsync(reference, async (space, token) =>
@@ -46,6 +46,7 @@ public sealed class SpaceAuthorityRepository(ActorStoreDb db, string did, SpaceW
             var row = await FindActiveAsync(space, token);
             row.Deleted = true;
             row.Rev = TID.NextStr(row.Rev);
+            await QueueUpdateAsync(row, SpaceUpdate.Deleted(), token);
             await db.SpaceMembers.Where(member => member.Space == space).ExecuteDeleteAsync(token);
             await db.SpaceWriters.Where(writer => writer.Space == space).ExecuteDeleteAsync(token);
             await db.SpaceRecordBlobs.Where(blob => blob.Space == space).ExecuteDeleteAsync(token);
@@ -223,17 +224,7 @@ public sealed class SpaceAuthorityRepository(ActorStoreDb db, string did, SpaceW
             return;
 
         var commit = await repo.ApplyWithinTransactionAsync(reference, writes, ct);
-        row.Rev = TID.NextStr(row.Rev);
-        var writer = await db.SpaceWriters.FindAsync([row.Space, did], ct);
-        if (writer is null)
-            db.SpaceWriters.Add(new SpaceWriter { Space = row.Space, Did = did, SpaceRev = row.Rev, RepoRev = commit.Rev, Digest = commit.Data });
-        else
-        {
-            writer.Removed = false;
-            writer.SpaceRev = row.Rev;
-            writer.RepoRev = commit.Rev;
-            writer.Digest = commit.Data;
-        }
+        await RecordWriterCoreAsync(row, did, commit.Rev, commit.Data, ct);
     }
 
     private async Task RemoveTrackedWriterAsync(SpaceAuthority row, string writerDid, CancellationToken ct)
@@ -242,11 +233,12 @@ public sealed class SpaceAuthorityRepository(ActorStoreDb db, string did, SpaceW
         if (writer is null || writer.Removed)
             return;
 
-        row.Rev = TID.NextStr(row.Rev);
+        var previous = row.Rev;
+        row.Rev = TID.NextStr(previous);
         writer.SpaceRev = row.Rev;
         writer.Removed = true;
-        writer.RepoRev = null;
         writer.Digest = null;
+        await QueueUpdateAsync(row, SpaceUpdate.ForWriter(writer, previous), ct);
     }
 
     private SpaceRecordUri ParseRecordUri(SpaceReference reference, (string Collection, string Key) key) =>

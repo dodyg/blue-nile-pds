@@ -21,15 +21,16 @@ namespace BlueNilePds.Host.Services;
 
 public sealed class SpaceAuthorizationService(ActorRepositoryProvider actors, AccountRepository accounts,
     AccountManagerDb accountDb, SpaceCredentialVerifier credentials, ClientAttestationVerifier attestations,
-    IdResolver identities, PublicMetadataClient http, ServiceJwtBuilder serviceJwt, TimeProvider clock)
+    IdResolver identities, PublicMetadataClient http, ServiceJwtBuilder serviceJwt, SpaceFederationTransport transport, TimeProvider clock)
 {
+    private const int CredentialLifetime = 600;
     private const string CheckAccessMethod = "com.atproto.managedspace.checkAccess";
 
     public string IssueDelegation(SpaceReference space, string memberDid) =>
         Issue("atproto-space-delegation+jwt", space, memberDid, 60, "aud", space.Authority + "#atproto_pds");
 
     public async Task<SpaceSyncAuthorization> AuthorizeSyncAsync(SpaceReference space, string? holder,
-        string? delegationToken, string? clientAttestation, bool notify, CancellationToken ct)
+        string? delegationToken, string? clientAttestation, SpaceNotifyTarget? notify, CancellationToken ct)
     {
         if (holder is null)
             throw Error("InvalidRequest", "Expected a P-256 credential key.");
@@ -61,17 +62,28 @@ public sealed class SpaceAuthorizationService(ActorRepositoryProvider actors, Ac
             await attestations.VerifyAsync(clientAttestation, space, ct)
             ?? throw Error("InvalidClientAttestation", "The client attestation is invalid or has been used.");
 
+        var registration = notify is null ? null :
+            await actor.SpaceAuthority.GetRegistrationAsync(space.ToString(), notify.Endpoint, notify.Token, ct);
         var state = await actor.SpaceAuthority.GetAsync(space, member, ct, exposeDeleted: true);
         var access = await EvaluateAsync(space, state, member, client, ct);
-        if (!access.Read)
-            throw Error("SpaceNotFound", "The space was not found.");
-        if (state.Policy.AllowedApps is { } apps && (client is null || !apps.Contains(client, StringComparer.Ordinal)))
-            throw Error("AppNotAuthorized", "The app is not allowed to read this space.");
-        if (notify)
-            throw Error("RegistrationNotConfirmed", "Notification registration is unavailable.");
+        var appAllowed = state.Policy.AllowedApps is not { } apps || client is not null && apps.Contains(client, StringComparer.Ordinal);
+        if (!access.Read || !appAllowed)
+        {
+            if (registration is not null)
+                await actor.SpaceAuthority.WithdrawAsync(space, registration.Endpoint, registration.Token, registration.Version, ct);
+            throw !access.Read ? Error("SpaceNotFound", "The space was not found.") :
+                Error("AppNotAuthorized", "The app is not allowed to read this space.");
+        }
 
-        var credential = Issue("atproto-space-credential+jwt", space, space.Authority, 600, "cnf", new { kid = holder });
-        return new(credential, state.Rev);
+        if (notify is not null && registration is null && !await transport.ConfirmAsync(notify, space, ct))
+            throw Error("RegistrationNotConfirmed", "The notification endpoint did not confirm registration.");
+
+        var issued = clock.GetUtcNow().ToUnixTimeSeconds();
+        var revision = notify is null ? state.Rev : await actor.SpaceAuthority.RegisterAsync(space, notify.Endpoint,
+            notify.Token, member, state, issued + CredentialLifetime, registration is null, ct);
+        var credential = Issue("atproto-space-credential+jwt", space, space.Authority, CredentialLifetime, "cnf",
+            new { kid = holder }, issued);
+        return new(credential, revision);
     }
 
     public async Task<SpaceAccess> EvaluateAsync(SpaceReference space, SpaceAuthorityView state, string? member,
@@ -152,10 +164,10 @@ public sealed class SpaceAuthorizationService(ActorRepositoryProvider actors, Ac
     private Task<bool> ConsumeDelegationAsync(string issuer, string id, long expires, CancellationToken ct) =>
         SpaceAssertionReplay.TryConsumeAsync(accountDb, "delegation:" + issuer, id, expires, clock, ct);
 
-    private string Issue(string type, SpaceReference space, string issuer, int lifetime, string claim, object value)
+    private string Issue(string type, SpaceReference space, string issuer, int lifetime, string claim, object value, long? issued = null)
     {
         var key = actors.KeyPair(issuer);
-        var now = clock.GetUtcNow().ToUnixTimeSeconds();
+        var now = issued ?? clock.GetUtcNow().ToUnixTimeSeconds();
         var header = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(new { typ = type, alg = key.JwtAlg, kid = "#atproto" }));
         var payload = Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object>
         {

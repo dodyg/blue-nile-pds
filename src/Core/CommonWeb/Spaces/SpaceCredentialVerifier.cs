@@ -9,6 +9,7 @@ namespace BlueNilePds.Core.CommonWeb.Spaces;
 
 public sealed partial class SpaceCredentialVerifier(TimeProvider clock)
 {
+    public const int MaxTokenIdLength = 512;
     private const string Scheme = "Atproto-Space-Credential";
     private const string Components = "\"authorization\" \"atproto-space-audience\"";
     private const string Tag = "atproto-space-credential";
@@ -77,7 +78,7 @@ public sealed partial class SpaceCredentialVerifier(TimeProvider clock)
             var subject = GetString(p, "sub");
             var id = GetString(p, "jti");
             var now = clock.GetUtcNow().ToUnixTimeSeconds();
-            if (string.IsNullOrEmpty(issuer) || string.IsNullOrEmpty(subject) || string.IsNullOrEmpty(id) ||
+            if (string.IsNullOrEmpty(issuer) || string.IsNullOrEmpty(subject) || string.IsNullOrEmpty(id) || id.Length > MaxTokenIdLength ||
                 issued < 0 || issued > now + 5 || expires <= now - 5 || expires <= issued || expires - issued > 3600)
                 return null;
 

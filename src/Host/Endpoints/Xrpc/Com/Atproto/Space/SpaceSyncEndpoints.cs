@@ -84,14 +84,14 @@ public static class SpaceSyncEndpoints
     {
         var reference = Target(space, repo);
         ValidateLimit(limit);
-        if (since is not null && !IsRevision(since))
+        if (since is not null && !SpaceFederationService.IsRevision(since))
             throw Error("InvalidRequest", "Expected a revision for since.");
 
         SpaceOpCursor? after = null;
         if (cursor is not null)
         {
             var parts = cursor.Split('/', 3);
-            if (parts.Length != 2 || !IsRevision(parts[0]) ||
+            if (parts.Length != 2 || !SpaceFederationService.IsRevision(parts[0]) ||
                 !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var index))
                 throw Error("InvalidCursor", "Expected a revision and operation index.");
             after = new(parts[0], index);
@@ -182,9 +182,6 @@ public static class SpaceSyncEndpoints
         if (limit is < 1 or > 1000)
             throw Error("InvalidRequest", "Expected a limit from 1 through 1000.");
     }
-
-    private static bool IsRevision(string value) => value.Length == TID.TID_LEN &&
-        value.All(c => c is >= '2' and <= '7' or >= 'a' and <= 'z');
 
     private static Cid ParseCid(string cid, string error)
     {

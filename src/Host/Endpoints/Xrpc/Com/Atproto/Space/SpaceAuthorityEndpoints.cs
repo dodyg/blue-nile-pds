@@ -170,8 +170,10 @@ public static class SpaceAuthorityEndpoints
         SpaceAuthorizationService authorization, CancellationToken ct)
     {
         context.Response.Headers.CacheControl = "no-store";
+        if (input.Notify is { } notify && (!SpaceFederationTransport.IsEndpoint(notify.Endpoint) || notify.Token is not { Length: > 0 and <= 512 }))
+            throw Error("InvalidRequest", "Expected a public HTTPS callback endpoint and registration token.");
         return Results.Json(await authorization.AuthorizeSyncAsync(Parse(input.Space), input.CredentialKey, input.DelegationToken,
-            input.ClientAttestation, input.Notify.HasValue, ct), SpaceWireJson.Options);
+            input.ClientAttestation, input.Notify, ct), SpaceWireJson.Options);
     }
 
     private static SpaceReference Parse(string? space) => SpaceReference.TryParse(space, out var reference)
@@ -214,7 +216,7 @@ public static class SpaceAuthorityEndpoints
         [property: JsonRequired] string?[]? Dids);
 
     private sealed record AuthorizeInput([property: JsonRequired] string? Space,
-        [property: JsonRequired] string? CredentialKey, string? DelegationToken, string? ClientAttestation, JsonElement? Notify);
+        [property: JsonRequired] string? CredentialKey, string? DelegationToken, string? ClientAttestation, SpaceNotifyTarget? Notify);
 
     private sealed record MembersOutput(MemberInput[] Members,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Cursor);

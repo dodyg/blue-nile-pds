@@ -34,30 +34,34 @@ public static class SpaceWireJson
         [property: JsonRequired] string Space,
         [property: JsonRequired] JsonElement Policy);
 
+    public static byte[] ReadBytes(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object ||
+            !value.TryGetProperty("$bytes", out var bytes) || bytes.ValueKind != JsonValueKind.String)
+            throw new JsonException("Expected a Lexicon bytes object.");
+
+        var encoded = bytes.GetString()!;
+        try
+        {
+            return Convert.FromBase64String(encoded.PadRight((encoded.Length + 3) / 4 * 4, '='));
+        }
+        catch (FormatException ex)
+        {
+            throw new JsonException("Invalid base64 in Lexicon bytes object.", ex);
+        }
+    }
+
+    public static string EncodeBytes(byte[] value) => Convert.ToBase64String(value).TrimEnd('=');
+
     private sealed class LexiconBytesConverter : JsonConverter<byte[]>
     {
-        public override byte[] Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-        {
-            var value = JsonElement.ParseValue(ref reader);
-            if (value.ValueKind != JsonValueKind.Object ||
-                !value.TryGetProperty("$bytes", out var bytes) || bytes.ValueKind != JsonValueKind.String)
-                throw new JsonException("Expected a Lexicon bytes object.");
-
-            var encoded = bytes.GetString()!;
-            try
-            {
-                return Convert.FromBase64String(encoded.PadRight((encoded.Length + 3) / 4 * 4, '='));
-            }
-            catch (FormatException ex)
-            {
-                throw new JsonException("Invalid base64 in Lexicon bytes object.", ex);
-            }
-        }
+        public override byte[] Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            ReadBytes(JsonElement.ParseValue(ref reader));
 
         public override void Write(Utf8JsonWriter writer, byte[] value, JsonSerializerOptions options)
         {
             writer.WriteStartObject();
-            writer.WriteString("$bytes", Convert.ToBase64String(value).TrimEnd('='));
+            writer.WriteString("$bytes", EncodeBytes(value));
             writer.WriteEndObject();
         }
     }

@@ -449,10 +449,15 @@ public record ServerConfig
         services.AddScoped<BlueNilePds.Pds.ActorStore.Spaces.ActorKemKeys>();
         services.AddSingleton(TimeProvider.System);
         services.AddHttpClient<PublicMetadataClient>()
-            .ConfigurePrimaryHttpMessageHandler(PublicMetadataClient.CreateHandler);
+            .ConfigurePrimaryHttpMessageHandler(PublicMetadataClient.CreateHandler)
+            .RemoveAllLoggers();
         services.AddScoped<ClientAttestationVerifier>();
         services.AddScoped<SpaceAuthorizationService>();
         services.AddScoped<SpaceSyncAccess>();
+        services.AddScoped<SpaceFederationProof>();
+        services.AddScoped<SpaceFederationService>();
+        services.AddScoped<SpaceFederationTransport>();
+        services.AddHostedService<SpaceNotificationWorker>();
         services.AddScoped<SpaceKemEnrollment>();
         services.AddMemoryCache();
         services.AddScoped<ILexiconDocumentResolver, LexiconDocumentResolver>();

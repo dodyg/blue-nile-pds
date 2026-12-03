@@ -310,6 +310,9 @@ namespace BlueNilePds.Pds.ActorStore.Migrations
                     b.Property<long>("Expires")
                         .HasColumnType("INTEGER");
 
+                    b.Property<Guid>("Version")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Space", "Endpoint", "Token");
 
                     b.ToTable("space_registration");
@@ -363,6 +366,40 @@ namespace BlueNilePds.Pds.ActorStore.Migrations
                     b.ToTable("space_repo_op");
                 });
 
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceSyncDelivery", b =>
+                {
+                    b.Property<string>("Space")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Rev")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Endpoint")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Token")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("Deleted")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("NextAttempt")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("UpdateJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Space", "Rev", "Endpoint", "Token");
+
+                    b.HasIndex("NextAttempt");
+
+                    b.ToTable("space_sync_delivery");
+                });
+
             modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.SpaceWriter", b =>
                 {
                     b.Property<string>("Space")
@@ -399,11 +436,19 @@ namespace BlueNilePds.Pds.ActorStore.Migrations
                     b.Property<string>("Rev")
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("Attempts")
+                        .HasColumnType("INTEGER");
+
                     b.Property<byte[]>("Digest")
                         .IsRequired()
                         .HasColumnType("BLOB");
 
+                    b.Property<long>("NextAttempt")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Space", "Rev");
+
+                    b.HasIndex("NextAttempt");
 
                     b.ToTable("space_writer_notification");
                 });

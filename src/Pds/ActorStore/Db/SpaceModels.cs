@@ -54,9 +54,12 @@ public sealed class SpaceRepoOp
 }
 
 [Table("space_writer_notification")]
+[Index(nameof(NextAttempt))]
 public sealed class SpaceWriterNotification
 {
     public required string Space { get; init; }
     public required string Rev { get; init; }
     public required byte[] Digest { get; init; }
+    public int Attempts { get; set; }
+    public long NextAttempt { get; set; }
 }
