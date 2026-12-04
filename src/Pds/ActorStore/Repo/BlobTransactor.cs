@@ -1,4 +1,4 @@
-using BlueNilePds.Pds.ActorStore.Db;
+﻿using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Core.CID;
 using Microsoft.EntityFrameworkCore;
 using BlueNilePds.Core.Repo;
@@ -40,42 +40,46 @@ public class BlobTransactor
         return recordUris;
     }
 
+    private IQueryable<Record> LivePublicRecords =>
+        Db.Records.Where(record => string.IsNullOrEmpty(record.TakedownRef));
+
+    public Task<Db.Blob?> GetPublicBlobAsync(Cid cid)
+    {
+        var key = cid.ToString();
+        return Db.Blobs.AsNoTracking().FirstOrDefaultAsync(blob =>
+            blob.Cid == key && blob.Status == BlobStatus.Permanent &&
+            Db.RecordBlobs.Any(reference => reference.BlobCid == key &&
+                LivePublicRecords.Any(record => record.Uri == reference.RecordUri)));
+    }
+
+    public Task<bool> HasBlobReferencesAsync(Cid cid)
+    {
+        var key = cid.ToString();
+        return Db.RecordBlobs.Select(reference => reference.BlobCid)
+            .Concat(Db.SpaceRecordBlobs.Select(reference => reference.BlobCid))
+            .AnyAsync(blobCid => blobCid == key);
+    }
+
     public async Task<List<string>> ListBlobsAsync(string? since, string? cursor, int limit)
     {
-        var query = Db.RecordBlobs
-            .AsNoTracking()
-            .Select(x => x.BlobCid)
-            .OrderBy(x => x)
-            .Distinct()
-            .AsQueryable();
-
+        var records = LivePublicRecords;
         if (!string.IsNullOrEmpty(since))
-        {
-            query = Db.RecordBlobs
-                .AsNoTracking()
-                .Join(Db.Records,
-                    rb => rb.RecordUri,
-                    r => r.Uri,
-                    (rb, r) => new { rb, r })
-                .Where(x => string.Compare(x.r.RepoRev, since) > 0)
-                .Select(x => x.rb.BlobCid)
-                .OrderBy(x => x)
-                .Distinct()
-                .AsQueryable();
-        }
+            records = records.Where(record => string.Compare(record.RepoRev, since) > 0);
+
+        var query = Db.RecordBlobs
+            .Where(reference => records.Any(record => record.Uri == reference.RecordUri))
+            .Select(reference => reference.BlobCid)
+            .Distinct();
 
         if (!string.IsNullOrEmpty(cursor))
-        {
-            query = query.Where(x => string.Compare(x, cursor) > 0);
-        }
+            query = query.Where(cid => string.Compare(cid, cursor) > 0);
 
-        var res = await query.Take(limit).ToListAsync();
-        return res;
+        return await query.OrderBy(cid => cid).Take(limit).ToListAsync();
     }
 
     public async Task<BlobMetaData> GenerateTempBlobMetadataAsync(string tempKey, string userMimeType)
     {
-        var stream = await BlobStore.GetTempStreamAsync(tempKey);
+        await using var stream = await BlobStore.GetTempStreamAsync(tempKey);
 
 
         var cid = await Core.CID.Util.CidForBlobsAsync(stream);
@@ -144,7 +148,7 @@ public class BlobTransactor
         if (difference.Any())
             throw new InvalidOperationException($"Attempting to write records with blobs that have not been uploaded {string.Join(", ", difference.Select(d => d))}, upload blobs before writing records.");
 
-        var cidsToDelete = await DeleteDereferencedBlobsAsync(preparedWrites);
+        await RemoveReplacedBlobReferencesAsync(preparedWrites);
 
         var newBlobReferences = preparedWrites
             .Where(pw => pw is PreparedCreate or PreparedUpdate)
@@ -166,86 +170,32 @@ public class BlobTransactor
             .Where(b => newBlobCids.Contains(b.Cid) && b.Status == BlobStatus.Temporary)
             .ToArrayAsync();
 
-        // make permanent in db
-        await Db.Blobs
-            .Where(b => newBlobCids.Contains(b.Cid) && b.Status == BlobStatus.Temporary)
-            .ExecuteUpdateAsync(b => b.SetProperty(b => b.Status, BlobStatus.Permanent));
+        foreach (var blob in toMakePermanent)
+        {
+            await BlobStore.MakePermanentAsync(blob.TempKey!, Cid.FromString(blob.Cid));
+            blob.Status = BlobStatus.Permanent;
+        }
 
         await Db.SaveChangesAsync();
         if (ownsTx)
-        {
             await tx!.CommitAsync();
-        }
-
-
-        // now make changes to the blob store
-        // what if blob store operation fails? it might get out of sync with db
-
-        // do sequentially for now
-        await BlobStore.DeleteManyAsync(cidsToDelete.Select(cid => Cid.FromString(cid)).ToArray());
-
-        foreach (var blob in toMakePermanent)
-        {
-            // TODO: add blob validation (verifyBlob method)
-            await BlobStore.MakePermanentAsync(blob.TempKey!, Cid.FromString(blob.Cid));
-        }
-
-
     }
 
-    async Task<HashSet<string>> DeleteDereferencedBlobsAsync(IPreparedWrite[] preparedWrites)
+    private async Task RemoveReplacedBlobReferencesAsync(IPreparedWrite[] writes)
     {
-        var deletes = preparedWrites.Where(pw => pw is PreparedDelete).ToArray();
-        var updates = preparedWrites.Where(pw => pw is PreparedUpdate).ToArray();
+        var uris = writes.Where(write => write is PreparedDelete or PreparedUpdate)
+            .Select(write => write.Uri.ToString()).ToArray();
+        if (uris.Length > 0)
+            await Db.RecordBlobs.Where(reference => uris.Contains(reference.RecordUri)).ExecuteDeleteAsync();
 
-        string[] uris = [.. deletes.Select(d => d.Uri.ToString()), .. updates.Select(u => u.Uri.ToString())];
-
-        if (uris.Length == 0)
-            return [];
-
-        var deletedRepoBlobs = await Db.RecordBlobs.Where(rb => uris.Contains(rb.RecordUri))
-            .Select(rb => rb.BlobCid).AsNoTracking().ToArrayAsync();
-
-        if (deletedRepoBlobs.Length == 0)
-            return [];
-
-        await Db.RecordBlobs.Where(rb => uris.Contains(rb.RecordUri))
-            .ExecuteDeleteAsync();
-
-
-        var dupeCids = await Db.RecordBlobs
-            .Where(rb => deletedRepoBlobs.Contains(rb.BlobCid))
-            .Select(rb => rb.BlobCid)
-            .Distinct()
-            .AsNoTracking()
-            .ToArrayAsync();
-
-        var newBlobCids = preparedWrites
-            .Where(w => w is PreparedCreate or PreparedUpdate)
-            .Cast<IPreparedDataWrite>()
-            .SelectMany(w => w.Blobs)
-            .Select(b => b.Cid.ToString())
-            .ToHashSet();
-
-        var cidsToKeep = newBlobCids.Union(dupeCids).ToHashSet();
-
-        var cidsToDelete = deletedRepoBlobs.Except(cidsToKeep).ToHashSet();
-
-        // maybe delete temp in garbage collection instead
-        await Db.Blobs
-            .Where(b => cidsToDelete.Contains(b.Cid) && b.Status == BlobStatus.Permanent)
-            .ExecuteDeleteAsync();
-
-        return cidsToDelete;
+        // GC checks both reference tables before removing unreferenced bytes.
     }
-
-
 
     private async Task<string?> SniffMimeTypeAsync(string tempKey)
     {
         try
         {
-            var stream = await BlobStore.GetTempStreamAsync(tempKey);
+            await using var stream = await BlobStore.GetTempStreamAsync(tempKey);
             var buffer = new byte[512];
             var read = await stream.ReadAsync(buffer, 0, buffer.Length);
             if (read == 0) return null;

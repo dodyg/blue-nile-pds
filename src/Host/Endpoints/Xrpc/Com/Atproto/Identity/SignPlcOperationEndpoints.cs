@@ -1,3 +1,5 @@
+﻿using BlueNilePds.Core.Crypto;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using System.Text.Json;
 using BlueNilePds.Host.Middleware;
 using BlueNilePds.Pds.Config;
@@ -17,7 +19,7 @@ public static class SignPlcOperationEndpoints
     private static IResult Handle(
         HttpContext context,
         SignPlcOperationRequest request,
-        SecretsConfig secretsConfig)
+        SecretsConfig secretsConfig, ActorKemKeys kemKeys)
     {
         var auth = context.GetAuthOutput();
 
@@ -30,6 +32,11 @@ public static class SignPlcOperationEndpoints
 
         if (!cborOp.ContainsKey("prev") || cborOp["prev"].IsNull)
             throw new XRPCError(new InvalidRequestErrorDetail("operation must include a 'prev' field"));
+
+        var methods = cborOp.ContainsKey("verificationMethods") ? cborOp["verificationMethods"] : null;
+        var proposedKey = methods?.Type == CBORType.Map && methods.ContainsKey(SpaceKem.VerificationMethod)
+            ? methods[SpaceKem.VerificationMethod] : null;
+        kemKeys.AssertPreserved(auth.AccessCredentials.Did, proposedKey?.Type == CBORType.TextString ? proposedKey.AsString() : null);
 
         var sigBytes = rotationKey.Sign(cborOp.EncodeToBytes());
         var sig = Convert.ToBase64String(sigBytes)

@@ -1,4 +1,6 @@
-using BlueNilePds.Pds.ActorStore;
+﻿using BlueNilePds.Pds.ActorStore;
+using BlueNilePds.Pds.AccountManager;
+using Microsoft.EntityFrameworkCore;
 using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Middleware;
@@ -12,17 +14,27 @@ public static class BlobEndpoints
 {
     public static RouteGroupBuilder MapBlobEndpoints(this RouteGroupBuilder group)
     {
-        group.MapPost("com.atproto.repo.uploadBlob", HandleAsync).WithMetadata(new AccessStandardAttribute(true, true, true)).RequireRateLimiting("repo-write");
+        group.MapPost("com.atproto.repo.uploadBlob", HandleAsync).WithMetadata(new AccessStandardAttribute()).RequireRateLimiting("repo-write");
         return group;
     }
 
     private static async Task<IResult> HandleAsync(
         HttpContext context,
         ServerConfig serverConfig,
+        ServerEnvironment environment,
+        AccountRepository accounts,
         ActorRepositoryProvider actorRepositoryProvider)
     {
         var auth = context.GetAuthOutput();
         var did = auth.AccessCredentials.Did;
+        var account = await accounts.GetAccountAsync(did, new(true, true));
+        if (account is null || account.SoftDeleted || account.SuspendedAt is not null)
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail(account is null ? "AccountNotFound" :
+                account.SoftDeleted ? "AccountTakenDown" : "AccountSuspended", "The account is unavailable."));
+        var staging = account.DeactivatedAt is not null;
+        if (staging && (!environment.PDS_SPACES_ENABLED || !environment.PDS_ACCEPTING_SPACE_IMPORTS || !environment.PDS_ACCEPTING_REPO_IMPORTS ||
+            (!auth.AccessCredentials.IsOAuth && auth.AccessCredentials.Scope != AuthVerifier.ScopeMap[AuthVerifier.AuthScope.Access])))
+            throw Deactivated();
 
         var userSuppliedContentLength = context.Request.ContentLength;
         if (userSuppliedContentLength is null)
@@ -53,8 +65,11 @@ public static class BlobEndpoints
 
         var (blob, shouldMoveToPermanent) = await actorRepo.TransactRepoAsync<(Blob blob, bool shouldMoveToPermanent)>(async repo =>
         {
+            var cid = blobMetaData.Cid.ToString();
+            if (staging && !await repo.Repo.Blob.Db.SpaceRecordBlobs.AnyAsync(link => link.BlobCid == cid, cancellationToken))
+                throw Deactivated();
             var alreadyExisting = await actorRepo.Repo.Blob.GetBlobAsync(blobMetaData.Cid);
-            var blobReferences = await actorRepo.Repo.Blob.GetRecordsForBlobAsync(blobMetaData.Cid);
+            var isReferenced = await actorRepo.Repo.Blob.HasBlobReferencesAsync(blobMetaData.Cid);
 
             if (alreadyExisting is not null)
             {
@@ -72,13 +87,13 @@ public static class BlobEndpoints
                 {
                     await actorRepo.Repo.Blob.UpdateBlobAsync(blobMetaData.Cid, b =>
                     {
-                        b.Status = blobReferences.Count > 0 ? BlobStatus.Permanent : BlobStatus.Temporary;
+                        b.Status = isReferenced ? BlobStatus.Permanent : BlobStatus.Temporary;
                         b.TempKey = key;
                         b.MimeType = blobMetaData.MimeType;
                         b.Size = (int)blobMetaData.Size;
                         b.CreatedAt = DateTime.UtcNow;
                     });
-                    return (alreadyExisting, blobReferences.Count > 0);
+                    return (alreadyExisting, isReferenced);
                 }
             }
             else
@@ -89,11 +104,11 @@ public static class BlobEndpoints
                     MimeType = blobMetaData.MimeType,
                     Size = (int)blobMetaData.Size,
                     TempKey = key,
-                    Status = blobReferences.Count > 0 ? BlobStatus.Permanent : BlobStatus.Temporary,
+                    Status = isReferenced ? BlobStatus.Permanent : BlobStatus.Temporary,
                     CreatedAt = DateTime.UtcNow
                 };
                 await actorRepo.Repo.Blob.SaveBlobRecordAsync(newBlob);
-                return (newBlob, blobReferences.Count > 0);
+                return (newBlob, isReferenced);
             }
         });
 
@@ -110,6 +125,9 @@ public static class BlobEndpoints
             }
         });
     }
+
+    private static XRPCError Deactivated() =>
+        new(ResponseType.Forbidden, new ErrorDetail("AccountDeactivated", "The account has been deactivated."));
 
     public record BlobMetaDataResponse(string MimeType, int Size, string Cid);
 }

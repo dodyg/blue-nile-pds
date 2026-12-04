@@ -1,0 +1,58 @@
+{
+  "space": "at:space/did:example:space/com.example.forum/general",
+  "uri": "at:space/did:example:space/com.example.forum/general/did:web:writer.example/com.example.forum.post/welcome",
+  "authority": "did:example:space",
+  "repo": "did:web:writer.example",
+  "collection": "com.example.forum.post",
+  "rkey": "welcome",
+  "rev": "3kbcq3p7ad422",
+  "sample": {
+    "$type": "com.example.forum.post",
+    "text": "Hello Spaces"
+  },
+  "cid": "bafyreibuh54psp3meikz3lahpwmfr66lubvqs5wmq3fhi5b5onikb3ykvu",
+  "recordCbor": "omR0ZXh0bEhlbGxvIFNwYWNlc2UkdHlwZXZjb20uZXhhbXBsZS5mb3J1bS5wb3N0",
+  "digestHex": "4034f1c1d4db64b659360d174c4694374ff7c5708b6725153bdf5397a0488c74",
+  "commit": {
+    "ver": 1,
+    "repo": "did:web:writer.example",
+    "space": "at:space/did:example:space/com.example.forum/general",
+    "rev": "3kbcq3p7ad422",
+    "data": {
+      "$bytes": "QDTxwdTbZLZZNg0XTEaUN0/3xXCLZyUVO99Tl6BIjHQ"
+    }
+  },
+  "commitCbor": "pWNyZXZtM2tiY3EzcDdhZDQyMmN2ZXIBZGRhdGFYIEA08cHU22S2WTYNF0xGlDdP98Vwi2clFTvfU5egSIx0ZHJlcG92ZGlkOndlYjp3cml0ZXIuZXhhbXBsZWVzcGFjZXg0YXQ6c3BhY2UvZGlkOmV4YW1wbGU6c3BhY2UvY29tLmV4YW1wbGUuZm9ydW0vZ2VuZXJhbA==",
+  "repoStar": "KmwBALABpmNyZXZtM2tiY3EzcDdhZDQyMmN2ZXIBZGRhdGFYIEA08cHU22S2WTYNF0xGlDdP98Vwi2clFTvfU5egSIx0ZHJlcG92ZGlkOndlYjp3cml0ZXIuZXhhbXBsZWUkdHlwZXJhdHByb3RvLXNwYWNlLXJlcG9lc3BhY2V4NGF0OnNwYWNlL2RpZDpleGFtcGxlOnNwYWNlL2NvbS5leGFtcGxlLmZvcnVtL2dlbmVyYWwBHmNvbS5leGFtcGxlLmZvcnVtLnBvc3Qvd2VsY29tZTCiZHRleHRsSGVsbG8gU3BhY2VzZSR0eXBldmNvbS5leGFtcGxlLmZvcnVtLnBvc3QA",
+  "metaStar": "KmwBAFujY3ZlcgFlJHR5cGVyYXRwcm90by1zcGFjZS1tZXRhZXNwYWNleDRhdDpzcGFjZS9kaWQ6ZXhhbXBsZTpzcGFjZS9jb20uZXhhbXBsZS5mb3J1bS9nZW5lcmFsAQZwb2xpY3lfpWUkdHlwZXgeY29tLmF0cHJvdG8ubWVtYmVyc3BhY2UucG9saWN5anB1YmxpY1JlYWT0a3B1YmxpY1dyaXRl9G1wdWJsaXNoUG9saWN59W5wdWJsaXNoTWVtYmVyc/UBNWNvbS5hdHByb3RvLm1lbWJlcnNwYWNlLm1lbWJlci9kaWQ6d2ViOndyaXRlci5leGFtcGxlNKNkcmVhZPVlJHR5cGV4HmNvbS5hdHByb3RvLm1lbWJlcnNwYWNlLm1lbWJlcmV3cml0ZfQBHXdyaXRlci9kaWQ6d2ViOndyaXRlci5leGFtcGxlVaNkZGF0YVggQDTxwdTbZLZZNg0XTEaUN0/3xXCLZyUVO99Tl6BIjHRncmVwb1Jldm0za2JjcTNwN2FkNDIyaHNwYWNlUmV2bTNrYmNxM3A3YWQ0MjIA",
+  "iat": 1796169600,
+  "issuerKey": "did:key:zDnaepsL7AXenJkVYdkh5KuKsSU7Ykh7kyXaLLU7auN9FWSiZ",
+  "holderKey": "did:key:zDnaer52RTwabaBeMkKYYwZmEFqPabLW78cRK62iovMUQhFif",
+  "kemKey": "did:key:zDnaeWp1hEZZ97SCZmeqok6kPDWfzHWcvaE5zredZ6Qj1mzzX",
+  "delegationToken": "eyJhbGciOiJFUzI1NiIsInR5cCI6ImF0cHJvdG8tc3BhY2UtZGVsZWdhdGlvbitqd3QiLCJraWQiOiIjYXRwcm90byJ9.eyJpc3MiOiJkaWQ6d2ViOndyaXRlci5leGFtcGxlIiwic3ViIjoiYXQ6c3BhY2UvZGlkOmV4YW1wbGU6c3BhY2UvY29tLmV4YW1wbGUuZm9ydW0vZ2VuZXJhbCIsImF1ZCI6ImRpZDpleGFtcGxlOnNwYWNlI2F0cHJvdG9fcGRzIiwiaWF0IjoxNzk2MTY5NjAwLCJleHAiOjE3OTYxNjk2NjAsImp0aSI6IjAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxIn0.pHVhoE1Mzz4u_qzxLxrS7aQlM2FnhvqvQQyCHPDfkxtJu_5TWrOwROwzbw1-ANb40vSiQ-kt2EVAleM7gc-oxQ",
+  "credential": "eyJhbGciOiJFUzI1NiIsInR5cCI6ImF0cHJvdG8tc3BhY2UtY3JlZGVudGlhbCtqd3QiLCJraWQiOiIjYXRwcm90byJ9.eyJpc3MiOiJkaWQ6ZXhhbXBsZTpzcGFjZSIsInN1YiI6ImF0OnNwYWNlL2RpZDpleGFtcGxlOnNwYWNlL2NvbS5leGFtcGxlLmZvcnVtL2dlbmVyYWwiLCJjbmYiOnsia2lkIjoiZGlkOmtleTp6RG5hZXI1MlJUd2FiYUJlTWtLWVl3Wm1FRnFQYWJMVzc4Y1JLNjJpb3ZNVVFoRmlmIn0sImlhdCI6MTc5NjE2OTYwMCwiZXhwIjoxNzk2MTcwMjAwLCJqdGkiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiJ9.2vle1uvRVeRhZQRFEN8GUs7H27Bq0mzQdcIU7ScG5ZBithF9ZcbVA82bfGwM9pw2fxzQrOSXs2qL49CnqZxehA",
+  "attestation": "eyJhbGciOiJFUzI1NiIsInR5cCI6ImF0cHJvdG8tY2xpZW50LWF0dGVzdGF0aW9uK2p3dCIsImtpZCI6InRlc3QifQ.eyJpc3MiOiJodHRwczovL2FwcC5leGFtcGxlL2NsaWVudC5qc29uIiwic3ViIjoiaHR0cHM6Ly9hcHAuZXhhbXBsZS9jbGllbnQuanNvbiIsImF1ZCI6ImRpZDpleGFtcGxlOnNwYWNlI2F0cHJvdG9fcGRzIiwiaWF0IjoxNzk2MTY5NjAwLCJleHAiOjE3OTYxNjk2NjAsImp0aSI6IjAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzIn0.bGrSzrrpgs_n0bWheC4F27nZUQSeox1_rSeWpE9bujhp4d2gZ9mNvFL-mCPEt9vOJd5kV_CDgC83EuTi63aHAw",
+  "requestHeaders": {
+    "authorization": "Atproto-Space-Credential eyJhbGciOiJFUzI1NiIsInR5cCI6ImF0cHJvdG8tc3BhY2UtY3JlZGVudGlhbCtqd3QiLCJraWQiOiIjYXRwcm90byJ9.eyJpc3MiOiJkaWQ6ZXhhbXBsZTpzcGFjZSIsInN1YiI6ImF0OnNwYWNlL2RpZDpleGFtcGxlOnNwYWNlL2NvbS5leGFtcGxlLmZvcnVtL2dlbmVyYWwiLCJjbmYiOnsia2lkIjoiZGlkOmtleTp6RG5hZXI1MlJUd2FiYUJlTWtLWVl3Wm1FRnFQYWJMVzc4Y1JLNjJpb3ZNVVFoRmlmIn0sImlhdCI6MTc5NjE2OTYwMCwiZXhwIjoxNzk2MTcwMjAwLCJqdGkiOiIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMiJ9.2vle1uvRVeRhZQRFEN8GUs7H27Bq0mzQdcIU7ScG5ZBithF9ZcbVA82bfGwM9pw2fxzQrOSXs2qL49CnqZxehA",
+    "atproto-space-audience": "did:web:writer.example",
+    "signature-input": "sig=(\"authorization\" \"atproto-space-audience\");tag=\"atproto-space-credential\"",
+    "signature": "sig=:njWx6eEaBoLebRSzB2VkVeVkIIvkw5oOzrkbtt6PpPJYAd8VNTR3bqQ4VpDZQmtuUWo95Ej22YcGCbdMhaMLSQ==:"
+  },
+  "sharedSecret": "albokS98BTVrx9+emJ4Q3KIZjUGC48H3053xMXy5PR0=",
+  "commitMac": {
+    "acceptSignature": "mac=(\"atproto-space-commit\";sf);keyid=\"did:key:zDnaeffSr8TvHcLYJk4ikoSvLmGx2FaCgXnHJaxiVYabCn2R7\";tag=\"atproto-space-commit\"",
+    "responseHeaders": {
+      "atproto-space-commit": "ver=1, repo=\"did:web:writer.example\", space=\"at:space/did:example:space/com.example.forum/general\", rev=\"3kbcq3p7ad422\", data=:QDTxwdTbZLZZNg0XTEaUN0/3xXCLZyUVO99Tl6BIjHQ=:",
+      "signature-input": "mac=(\"atproto-space-commit\";sf);keyid=\"did:key:zDnaeffSr8TvHcLYJk4ikoSvLmGx2FaCgXnHJaxiVYabCn2R7\";tag=\"atproto-space-commit\"",
+      "signature": "mac=:M8nlG+yTOknV/7dqZXd3FpQ7S4dK5rG20SLnIVVsJHI=:"
+    }
+  },
+  "recordMac": {
+    "acceptSignature": "mac=(\"atproto-space-record\";sf);keyid=\"did:key:zDnaeffSr8TvHcLYJk4ikoSvLmGx2FaCgXnHJaxiVYabCn2R7\";tag=\"atproto-space-record\"",
+    "responseHeaders": {
+      "atproto-space-record": "uri=\"at:space/did:example:space/com.example.forum/general/did:web:writer.example/com.example.forum.post/welcome\", cid=\"bafyreibuh54psp3meikz3lahpwmfr66lubvqs5wmq3fhi5b5onikb3ykvu\"",
+      "signature-input": "mac=(\"atproto-space-record\";sf);keyid=\"did:key:zDnaeffSr8TvHcLYJk4ikoSvLmGx2FaCgXnHJaxiVYabCn2R7\";tag=\"atproto-space-record\"",
+      "signature": "mac=:txPx9yD1UjgFlcOx3WzxdK0v5faabo9lCplnGp2t58E=:"
+    }
+  }
+}

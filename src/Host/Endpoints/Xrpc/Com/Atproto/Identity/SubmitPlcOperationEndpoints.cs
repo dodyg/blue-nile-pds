@@ -1,3 +1,5 @@
+﻿using BlueNilePds.Core.Crypto;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using System.Text.Json;
 using BlueNilePds.Host.Middleware;
 using BlueNilePds.Core.Did;
@@ -17,7 +19,7 @@ public static class SubmitPlcOperationEndpoints
     private static async Task<IResult> HandleAsync(
         HttpContext context,
         SubmitPlcOperationRequest request,
-        PlcClient plcClient,
+        PlcClient plcClient, ActorKemKeys kemKeys,
         ILogger<Program> logger)
     {
         var auth = context.GetAuthOutput();
@@ -36,6 +38,7 @@ public static class SubmitPlcOperationEndpoints
                 throw new XRPCError(new InvalidRequestErrorDetail("operation must include a 'sig' field"));
 
             var op = AtProtoOp.FromCborObject(cborOp);
+            kemKeys.AssertPreserved(did, op.VerificationMethods.GetValueOrDefault(SpaceKem.VerificationMethod));
             var signedOp = new SignedOp<AtProtoOp> { Op = op, Sig = sig };
 
             await plcClient.SendOperationAsync(did, signedOp);

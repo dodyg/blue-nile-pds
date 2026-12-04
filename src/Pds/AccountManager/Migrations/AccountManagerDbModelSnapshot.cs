@@ -15,7 +15,7 @@ namespace BlueNilePds.Pds.AccountManager.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.5");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
             modelBuilder.Entity("BlueNilePds.Pds.AccountManager.Db.Account", b =>
                 {
@@ -357,6 +357,24 @@ namespace BlueNilePds.Pds.AccountManager.Migrations
                     b.HasKey("Did");
 
                     b.ToTable("repo_root");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.AccountManager.Db.SpaceAttestationReplay", b =>
+                {
+                    b.Property<string>("ClientId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TokenId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Expires")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("ClientId", "TokenId");
+
+                    b.HasIndex("Expires");
+
+                    b.ToTable("space_attestation_replay");
                 });
 
             modelBuilder.Entity("BlueNilePds.Pds.AccountManager.Db.Token", b =>

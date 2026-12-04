@@ -1,4 +1,4 @@
-using System.Buffers.Text;
+﻿using System.Buffers.Text;
 using System.Security.Cryptography;
 using BlueNilePds.Core.Crypto;
 using PeterO.Cbor;
@@ -16,9 +16,9 @@ public static class Operations
         return Task.FromResult(b64Url);
     }
 
-    public static async Task<SignedOp<AtProtoOp>> AtProtoOpAsync(string signingKey, string handle, string pds, string[] rotationKeys, string? cid, IKeyPair keyPair)
+    public static async Task<SignedOp<AtProtoOp>> AtProtoOpAsync(string signingKey, string handle, string pds, string[] rotationKeys, string? cid, IKeyPair keyPair, string? kemKey = null)
     {
-        var op = FormatAtProtoOp(signingKey, handle, pds, rotationKeys, cid);
+        var op = FormatAtProtoOp(signingKey, handle, pds, rotationKeys, cid, kemKey);
         var sig = await GetSignatureAsync(op.ToCborObject(), keyPair);
 
         return new SignedOp<AtProtoOp>
@@ -28,9 +28,9 @@ public static class Operations
         };
     }
 
-    public static async Task<(string Did, SignedOp<AtProtoOp> Op)> CreateOpAsync(string signingKey, string handle, string pds, string[] rotationKeys, IKeyPair keyPair)
+    public static async Task<(string Did, SignedOp<AtProtoOp> Op)> CreateOpAsync(string signingKey, string handle, string pds, string[] rotationKeys, IKeyPair keyPair, string? kemKey = null)
     {
-        var op = await AtProtoOpAsync(signingKey, handle, pds, rotationKeys, null, keyPair);
+        var op = await AtProtoOpAsync(signingKey, handle, pds, rotationKeys, null, keyPair, kemKey);
         var did = await DidForCreateOpAsync(op);
         return (did, op);
     }
@@ -44,15 +44,16 @@ public static class Operations
         return Task.FromResult($"did:plc:{truncated}");
     }
 
-    public static AtProtoOp FormatAtProtoOp(string signingKey, string handle, string pds, string[] rotationKeys, string? cid)
+    public static AtProtoOp FormatAtProtoOp(string signingKey, string handle, string pds, string[] rotationKeys, string? cid, string? kemKey = null)
     {
+        var verificationMethods = new Dictionary<string, string> { ["atproto"] = signingKey };
+        if (kemKey is not null)
+            verificationMethods[SpaceKem.VerificationMethod] = kemKey;
+
         return new AtProtoOp
         {
             Type = "plc_operation",
-            VerificationMethods = new Dictionary<string, string>
-            {
-                {"atproto", signingKey}
-            },
+            VerificationMethods = verificationMethods,
             RotationKeys = rotationKeys,
             AlsoKnownAs = [EnsureAtProtoPrefix(handle)],
             Services = new Dictionary<string, Service>

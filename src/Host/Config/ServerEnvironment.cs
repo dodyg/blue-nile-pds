@@ -191,6 +191,10 @@ public class ServerEnvironment
     public string? PDS_ERROR_COLOR { get; set; }
     public string? PDS_CONTRAST_SATURATION { get; set; }
 
+    // Spaces
+    public bool PDS_SPACES_ENABLED { get; set; }
+    public bool PDS_ACCEPTING_SPACE_IMPORTS { get; set; }
+
     // Repo Import
     public bool PDS_ACCEPTING_REPO_IMPORTS { get; set; } = true;
     public long PDS_MAX_REPO_IMPORT_SIZE { get; set; } = 100 * 1024 * 1024; // 100MB

@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -61,6 +61,7 @@ public class TestWebAppFactory : WebApplicationFactory<Program>
                 ["Config:PDS_RATE_LIMITS_ENABLED"] = "false",
                 ["Config:PDS_INVITE_REQUIRED"] = "false",
                 ["Config:PDS_DEV_MODE"] = "true",
+                ["Config:PDS_SPACES_ENABLED"] = "true",
                 ["Config:PDS_SERVICE_HANDLE_DOMAINS:0"] = ".test",
                 ["Config:PDS_CONTACT_EMAIL"] = "test@test.test",
                 ["Config:PDS_PRIVACY_POLICY_URL"] = "https://test.test/privacy",
@@ -88,13 +89,13 @@ public class TestWebAppFactory : WebApplicationFactory<Program>
         });
         builder.ConfigureServices(services =>
         {
-            services.AddTransient(_ => new HttpClient(new TestExternalHttpMessageHandler())
-            {
-                Timeout = TimeSpan.FromSeconds(5)
-            });
+            services.AddTransient(_ => CreateExternalHttpClient());
         });
         return base.CreateHost(builder);
     }
+
+    protected virtual HttpClient CreateExternalHttpClient() =>
+        new(new TestExternalHttpMessageHandler()) { Timeout = TimeSpan.FromSeconds(5) };
 
     protected override void Dispose(bool disposing)
     {
@@ -212,17 +213,20 @@ public class TestWebAppFactory : WebApplicationFactory<Program>
                 ? aliasesElement.EnumerateArray().Select(element => element.GetString()).Where(value => !string.IsNullOrWhiteSpace(value)).Cast<string>().ToArray()
                 : [];
 
-            string? publicKeyMultibase = null;
-            if (root.TryGetProperty("verificationMethods", out var verificationMethods) &&
-                verificationMethods.ValueKind == JsonValueKind.Object &&
-                verificationMethods.TryGetProperty("atproto", out var atprotoKey))
-            {
-                var didKey = atprotoKey.GetString();
-                publicKeyMultibase = didKey?.StartsWith("did:key:", StringComparison.Ordinal) == true
-                    ? didKey[8..]
-                    : didKey;
-            }
-
+            var verificationMethods = root.TryGetProperty("verificationMethods", out var keys) &&
+                keys.ValueKind == JsonValueKind.Object
+                ? keys.EnumerateObject().Select(key =>
+                {
+                    var value = key.Value.GetString();
+                    return new
+                    {
+                        id = $"{did}#{key.Name}",
+                        type = "Multikey",
+                        controller = did,
+                        publicKeyMultibase = value?.StartsWith("did:key:", StringComparison.Ordinal) == true ? value[8..] : value
+                    };
+                }).ToArray()
+                : [];
             string? serviceEndpoint = null;
             if (root.TryGetProperty("services", out var servicesElement) &&
                 servicesElement.ValueKind == JsonValueKind.Object &&
@@ -237,16 +241,7 @@ public class TestWebAppFactory : WebApplicationFactory<Program>
             {
                 id = did,
                 alsoKnownAs,
-                verificationMethod = new[]
-                {
-                    new
-                    {
-                        id = $"{did}#atproto",
-                        type = "Multikey",
-                        controller = did,
-                        publicKeyMultibase
-                    }
-                },
+                verificationMethod = verificationMethods,
                 service = new[]
                 {
                     new

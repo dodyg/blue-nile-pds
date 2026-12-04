@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Security.Cryptography;
 
 namespace BlueNilePds.Host.Services.OAuth;
@@ -9,7 +9,7 @@ public class OAuthSessionStore
     private readonly ConcurrentDictionary<string, OAuthCode> _codes = new();
 
     public OAuthAuthorization CreateAuthorization(string clientId, string redirectUri, string scope, string state,
-        string codeChallenge, string codeChallengeMethod, string? loginHint = null)
+        string codeChallenge, string codeChallengeMethod, string? loginHint = null, ResolvedSpacePermissions? spacePermissions = null)
     {
         var auth = new OAuthAuthorization
         {
@@ -21,6 +21,7 @@ public class OAuthSessionStore
             CodeChallenge = codeChallenge,
             CodeChallengeMethod = codeChallengeMethod,
             LoginHint = loginHint,
+            SpacePermissions = spacePermissions,
             CreatedAt = DateTime.UtcNow,
             ExpiresAt = DateTime.UtcNow.AddMinutes(10)
         };
@@ -45,12 +46,15 @@ public class OAuthSessionStore
     {
         CleanupExpired();
 
+        var approved = GetAuthorization(authorizationId)?.SpacePermissions;
         var code = new OAuthCode
         {
             Code = RandomHex(32),
             AuthorizationId = authorizationId,
             Did = did,
             Scope = scope,
+            SpaceGrants = approved?.Grants ?? [],
+            HasSpaceConsent = approved?.RequiresConsent == true,
             CreatedAt = DateTime.UtcNow,
             ExpiresAt = DateTime.UtcNow.AddMinutes(1),
             Used = false
@@ -120,6 +124,7 @@ public class OAuthAuthorization
     public string CodeChallenge { get; set; } = "";
     public string CodeChallengeMethod { get; set; } = "S256";
     public string? LoginHint { get; set; }
+    public ResolvedSpacePermissions? SpacePermissions { get; init; }
     public DateTime CreatedAt { get; set; }
     public DateTime ExpiresAt { get; set; }
 }
@@ -133,4 +138,6 @@ public class OAuthCode
     public DateTime CreatedAt { get; set; }
     public DateTime ExpiresAt { get; set; }
     public bool Used { get; set; }
+    public string[] SpaceGrants { get; init; } = [];
+    public bool HasSpaceConsent { get; init; }
 }

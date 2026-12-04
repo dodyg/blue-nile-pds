@@ -1,4 +1,4 @@
-using BlueNilePds.Host.Configuration;
+﻿using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Endpoints.OAuth;
 using BlueNilePds.Host.Endpoints.Xrpc;
 using BlueNilePds.Host.Endpoints.Xrpc.App.Bsky.Actor;
@@ -8,6 +8,7 @@ using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Moderation;
 using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Repo;
 using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Server;
 using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Sync;
+using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Space;
 using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Temp;
 using BlueNilePds.Host.Endpoints.Xrpc.Dev.Nomadlife.Blog;
 using BlueNilePds.Host.Endpoints.Xrpc.Africa.Bsky;
@@ -38,6 +39,8 @@ public static class EndpointRegistration
 
         var adminApi = app.MapGroup("api/admin");
         adminApi.MapPendingAdminEndpoints();
+        if (environment.PDS_SPACES_ENABLED)
+            adminApi.MapSpaceKemAdminEndpoints();
 
         var pending = app.MapGroup("api/pending");
         pending.MapPendingRegisterEndpoints();
@@ -107,6 +110,8 @@ public static class EndpointRegistration
         server.MapRequestPasswordResetEndpoints();
         server.MapResetPasswordEndpoints();
         server.MapReserveSigningKeyEndpoints();
+        if (environment.PDS_SPACES_ENABLED)
+            server.MapReserveKemKeyEndpoints();
         server.MapGetServiceAuthEndpoints();
 
         var sync = xrpc.MapGroup("").WithTags("Sync");
@@ -128,6 +133,21 @@ public static class EndpointRegistration
         var appGroup = xrpc.MapGroup("").WithTags("App");
         appGroup.MapGetPreferencesEndpoints();
         appGroup.MapPutPreferencesEndpoints();
+
+        if (environment.PDS_SPACES_ENABLED)
+        {
+            xrpc.MapSpaceAuthorityEndpoints();
+            xrpc.MapSpaceWriterEndpoints();
+            xrpc.MapSpaceSyncEndpoints();
+            xrpc.MapSpaceFederationEndpoints();
+            xrpc.MapSpaceMigrationEndpoints();
+        }
+        else
+        {
+            xrpc.MapMethods("com.atproto.space.{method}", ["GET", "POST"], () => Results.NotFound());
+            xrpc.MapMethods("com.atproto.memberspace.{method}", ["GET", "POST"], () => Results.NotFound());
+            server.MapPost("com.atproto.server.reserveKemKey", () => Results.NotFound());
+        }
 
         // AppViewProxy must be registered LAST — its catchall {nsid} must not override specific routes
         xrpc.MapAppViewProxyEndpoints();

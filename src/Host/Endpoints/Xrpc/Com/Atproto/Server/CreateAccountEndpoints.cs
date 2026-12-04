@@ -1,9 +1,13 @@
+﻿using System.Security.Cryptography;
+using BlueNilePds.Core.Crypto;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using System.Text.Json;
 using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.AccountManager.Db;
 using BlueNilePds.Pds.ActorStore;
 using BlueNilePds.Pds.ActorStore.Repo;
 using BlueNilePds.Host.Middleware;
+using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Services;
 using BlueNilePds.Host.Utils;
 using CarpaNet;
@@ -35,6 +39,8 @@ public static class CreateAccountEndpoints
         CreateAccountInput request,
         AccountRepository accountRepository,
         AuthVerifier authVerifier,
+        SpaceFederationProof serviceProof,
+        ServerEnvironment environment,
         IdentityConfig identityConfig,
         ServiceConfig serviceConfig,
         InvitesConfig invitesConfig,
@@ -45,6 +51,8 @@ public static class CreateAccountEndpoints
         SequencerRepository sequencer,
         PlcClient plcClient,
         CaptchaVerifier captchaVerifier,
+        ActorKemKeys actorKemKeys,
+        ReservedKemKeyStore reservedKemKeys,
         ReservedSigningKeyStore reservedSigningKeyStore,
         EmailAddressValidator emailAddressValidator,
         EntrywayRelayService entrywayRelayService,
@@ -52,20 +60,25 @@ public static class CreateAccountEndpoints
     {
         string? validatedDid = null;
         SqliteConnection? conn = null;
+        var createdActorStore = false;
         try
         {
             if (!entrywayRelayService.IsConfigured)
                 await captchaVerifier.VerifyAsync(request.VerificationCode);
 
             var validatedInputs = entrywayRelayService.IsConfigured
-                ? await ValidateInputsForEntrywayPdsAsync(request, handle, serviceConfig, secretsConfig, identityConfig, reservedSigningKeyStore, accountRepository)
-                : await ValidateInputsForLocalPdsAsync(request, context, authVerifier, invitesConfig, emailAddressValidator, handle, accountRepository, reservedSigningKeyStore, identityConfig, serviceConfig, secretsConfig);
+                ? await ValidateInputsForEntrywayPdsAsync(request, handle, serviceConfig, reservedSigningKeyStore, reservedKemKeys, environment.PDS_SPACES_ENABLED)
+                : await ValidateInputsForLocalPdsAsync(request, context, authVerifier, serviceProof, environment, invitesConfig, emailAddressValidator, handle, accountRepository, reservedSigningKeyStore, identityConfig, serviceConfig, secretsConfig);
+            using var kem = validatedInputs.KemKey;
             validatedDid = validatedInputs.Did;
 
             var writes = BuildInitialWrites(validatedInputs);
 
             await using var actorStoreDb = actorRepositoryProvider.Create(validatedInputs.Did, validatedInputs.SigningKey);
+            createdActorStore = true;
             conn = actorStoreDb.Connection;
+            if (kem is not null)
+                actorKemKeys.StoreReservedKey(validatedInputs.Did, kem);
             var commit = await actorStoreDb.TransactRepoAsync(async repo => await repo.Repo.CreateRepoAsync(writes));
 
             if (validatedInputs.PlcOp != null)
@@ -113,7 +126,7 @@ public static class CreateAccountEndpoints
         catch (Exception e)
         {
             logger.LogError(e, "Failed to create account");
-            if (!string.IsNullOrWhiteSpace(validatedDid))
+            if (createdActorStore && !string.IsNullOrWhiteSpace(validatedDid))
             {
                 if (conn != null) SqliteConnection.ClearPool(conn);
                 actorRepositoryProvider.Destroy(validatedDid);
@@ -143,10 +156,9 @@ public static class CreateAccountEndpoints
         CreateAccountInput createAccountInput,
         HandleManager handleManager,
         ServiceConfig serviceConfig,
-        SecretsConfig secretsConfig,
-        IdentityConfig identityConfig,
         ReservedSigningKeyStore reservedSigningKeyStore,
-        AccountRepository accountRepository)
+        ReservedKemKeyStore reservedKemKeys,
+        bool spacesEnabled)
     {
         if (createAccountInput.Did == null || createAccountInput.PlcOp == null)
             throw new XRPCError(new InvalidRequestErrorDetail("Entryway account creation requires \"did\" and \"plcOp\""));
@@ -184,13 +196,23 @@ public static class CreateAccountEndpoints
             throw new XRPCError(new IncompatibleDidDocErrorDetail("DID document pds endpoint does not match service endpoint"));
         }
 
-        return new ValidatedCreateAccount(did, handle, null, null, null, reservedSigningKey, plcOp, false);
+        ECDiffieHellman? kemKey = null;
+        if (plcOp.Op.VerificationMethods.TryGetValue(SpaceKem.VerificationMethod, out var publishedKem))
+        {
+            kemKey = await reservedKemKeys.OpenAsync(did, publishedKem)
+                ?? throw new XRPCError(new IncompatibleDidDocErrorDetail("DID document KEM key does not match a reserved key."));
+        }
+
+        return new ValidatedCreateAccount(did, handle, null, null, null, reservedSigningKey, plcOp, false,
+            kemKey ?? (spacesEnabled ? SpaceKem.CreateKey() : null));
     }
 
     private static async Task<ValidatedCreateAccount> ValidateInputsForLocalPdsAsync(
         CreateAccountInput createAccountInput,
         HttpContext context,
         AuthVerifier authVerifier,
+        SpaceFederationProof serviceProof,
+        ServerEnvironment environment,
         InvitesConfig invitesConfig,
         EmailAddressValidator emailAddressValidator,
         HandleManager handleManager,
@@ -220,7 +242,8 @@ public static class CreateAccountEndpoints
             if (string.IsNullOrWhiteSpace(did))
                 throw new XRPCError(new InvalidRequestErrorDetail("Did is required"));
 
-            var requesterDid = await GetRequesterDidAsync(context, authVerifier);
+            var requesterDid = await GetRequesterDidAsync(context, authVerifier, serviceProof, did, serviceConfig.Did,
+                environment.PDS_SPACES_ENABLED && environment.PDS_ACCEPTING_REPO_IMPORTS && environment.PDS_ACCEPTING_SPACE_IMPORTS);
             if (!string.Equals(requesterDid, did, StringComparison.Ordinal))
                 throw new XRPCError(new AuthRequiredErrorDetail($"Missing auth to create account with did: {did}"));
 
@@ -237,7 +260,8 @@ public static class CreateAccountEndpoints
             if (string.IsNullOrEmpty(createAccountInput.Password) || createAccountInput.Password.Length < 8)
                 throw new XRPCError(new InvalidRequestErrorDetail("Password must be at least 8 characters"));
 
-            return new ValidatedCreateAccount(did, handle, createAccountInput.Email, createAccountInput.Password, createAccountInput.InviteCode, reservedSigningKey, null, true);
+            return new ValidatedCreateAccount(did, handle, createAccountInput.Email, createAccountInput.Password, createAccountInput.InviteCode,
+                reservedSigningKey, null, true, environment.PDS_SPACES_ENABLED ? SpaceKem.CreateKey() : null);
         }
 
         if (string.IsNullOrEmpty(createAccountInput.Password) || createAccountInput.Password.Length < 8)
@@ -256,18 +280,36 @@ public static class CreateAccountEndpoints
         if (emailAcct != null)
             throw new XRPCError(new InvalidRequestErrorDetail($"Email already taken: {createAccountInput.Email}"));
 
-        var (createdDid, plcOp) = await FormatDidAndPlcOpAsync(validatedHandle, createAccountInput, signingKey, identityConfig, serviceConfig, secretsConfig);
-
-        return new ValidatedCreateAccount(createdDid, validatedHandle, createAccountInput.Email, createAccountInput.Password, createAccountInput.InviteCode, signingKey, plcOp, false);
+        var kemKey = environment.PDS_SPACES_ENABLED ? SpaceKem.CreateKey() : null;
+        try
+        {
+            var (createdDid, plcOp) = await FormatDidAndPlcOpAsync(validatedHandle, createAccountInput, signingKey, identityConfig,
+                serviceConfig, secretsConfig, kemKey is null ? null : SpaceKem.GetPublicKey(kemKey));
+            return new ValidatedCreateAccount(createdDid, validatedHandle, createAccountInput.Email,
+                createAccountInput.Password, createAccountInput.InviteCode, signingKey, plcOp, false, kemKey);
+        }
+        catch
+        {
+            kemKey?.Dispose();
+            throw;
+        }
     }
 
-    private static async Task<string?> GetRequesterDidAsync(HttpContext context, AuthVerifier authVerifier)
+    private static async Task<string?> GetRequesterDidAsync(HttpContext context, AuthVerifier authVerifier,
+        SpaceFederationProof proof, string did, string destination, bool acceptMigrationProof)
     {
-        if (string.IsNullOrWhiteSpace(context.Request.Headers.Authorization))
+        var header = context.Request.Headers.Authorization.ToString();
+        if (string.IsNullOrWhiteSpace(header))
             return null;
-
-        var accessOutput = await authVerifier.AccessFullAsync(context);
-        return accessOutput.AccessCredentials.Did;
+        try
+        {
+            return (await authVerifier.AccessFullAsync(context)).AccessCredentials.Did;
+        }
+        catch (XRPCError error) when (acceptMigrationProof && error.Status == ResponseType.AuthRequired)
+        {
+            var audience = await proof.VerifyAsync(header, did, "com.atproto.server.createAccount", context.RequestAborted);
+            return audience == destination ? did : null;
+        }
     }
 
     private static async Task<(string Did, SignedOp<AtProtoOp> PlcOp)> FormatDidAndPlcOpAsync(
@@ -276,7 +318,8 @@ public static class CreateAccountEndpoints
         Secp256k1Keypair signingKey,
         IdentityConfig identityConfig,
         ServiceConfig serviceConfig,
-        SecretsConfig secretsConfig)
+        SecretsConfig secretsConfig,
+        string? kemKey)
     {
         string[] rotationKeys = [secretsConfig.PlcRotationKey.Did()];
         if (identityConfig.RecoveryDidKey != null)
@@ -286,7 +329,7 @@ public static class CreateAccountEndpoints
         if (createAccountInput.RecoveryKey != null)
             rotationKeys = [createAccountInput.RecoveryKey, .. rotationKeys];
 
-        var plcCreate = await Operations.CreateOpAsync(signingKey.Did(), handle, serviceConfig.PublicUrl, rotationKeys, secretsConfig.PlcRotationKey);
+        var plcCreate = await Operations.CreateOpAsync(signingKey.Did(), handle, serviceConfig.PublicUrl, rotationKeys, secretsConfig.PlcRotationKey, kemKey);
         return (plcCreate.Did, plcCreate.Op);
     }
 
@@ -300,5 +343,6 @@ public static class CreateAccountEndpoints
         string? InviteCode,
         Secp256k1Keypair SigningKey,
         SignedOp<AtProtoOp>? PlcOp,
-        bool Deactivated);
+        bool Deactivated,
+        ECDiffieHellman? KemKey);
 }
