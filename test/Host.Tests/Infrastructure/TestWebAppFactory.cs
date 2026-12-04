@@ -61,6 +61,7 @@ public class TestWebAppFactory : WebApplicationFactory<Program>
                 ["Config:PDS_RATE_LIMITS_ENABLED"] = "false",
                 ["Config:PDS_INVITE_REQUIRED"] = "false",
                 ["Config:PDS_DEV_MODE"] = "true",
+                ["Config:PDS_SPACES_ENABLED"] = "true",
                 ["Config:PDS_SERVICE_HANDLE_DOMAINS:0"] = ".test",
                 ["Config:PDS_CONTACT_EMAIL"] = "test@test.test",
                 ["Config:PDS_PRIVACY_POLICY_URL"] = "https://test.test/privacy",
@@ -88,13 +89,13 @@ public class TestWebAppFactory : WebApplicationFactory<Program>
         });
         builder.ConfigureServices(services =>
         {
-            services.AddTransient(_ => new HttpClient(new TestExternalHttpMessageHandler())
-            {
-                Timeout = TimeSpan.FromSeconds(5)
-            });
+            services.AddTransient(_ => CreateExternalHttpClient());
         });
         return base.CreateHost(builder);
     }
+
+    protected virtual HttpClient CreateExternalHttpClient() =>
+        new(new TestExternalHttpMessageHandler()) { Timeout = TimeSpan.FromSeconds(5) };
 
     protected override void Dispose(bool disposing)
     {

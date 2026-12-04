@@ -185,7 +185,18 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
 
     private async Task PublishAsync(SpaceReference reference, SpaceAuthority row, AuthorityPolicy policy, CancellationToken ct)
     {
-        var records = await db.SpaceRecords.AsNoTracking().Where(record => record.Space == row.Space &&
+        var writes = await PublicationWritesAsync(reference, policy, ct);
+        if (writes.Count == 0)
+            return;
+
+        var commit = await repo.ApplyWithinTransactionAsync(reference, writes, ct);
+        await RecordWriterCoreAsync(row, did, commit.Rev, commit.Data, ct);
+    }
+
+    private async Task<List<SpaceWrite>> PublicationWritesAsync(SpaceReference reference, AuthorityPolicy policy, CancellationToken ct)
+    {
+        var space = reference.ToString();
+        var records = await db.SpaceRecords.AsNoTracking().Where(record => record.Space == space &&
             (record.Collection == SpaceWriterRepository.PolicyCollection || record.Collection == SpaceWriterRepository.MemberCollection))
             .ToDictionaryAsync(record => (record.Collection, record.Rkey), ct);
         var desired = new Dictionary<(string Collection, string Key), JsonElement>();
@@ -196,7 +207,7 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
         }
         if (policy.PublishMembers)
         {
-            var members = await db.SpaceMembers.AsNoTracking().Where(member => member.Space == row.Space).ToListAsync(ct);
+            var members = await db.SpaceMembers.AsNoTracking().Where(member => member.Space == space).ToListAsync(ct);
             foreach (var member in members)
             {
                 desired[(SpaceWriterRepository.MemberCollection, member.Did.Replace("%3A", ":", StringComparison.Ordinal))] =
@@ -220,11 +231,7 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
             if (!desired.ContainsKey(key))
                 writes.Add(new(ParseRecordUri(reference, key), SpaceWriteAction.Delete));
         }
-        if (writes.Count == 0)
-            return;
-
-        var commit = await repo.ApplyWithinTransactionAsync(reference, writes, ct);
-        await RecordWriterCoreAsync(row, did, commit.Rev, commit.Data, ct);
+        return writes;
     }
 
     private async Task RemoveTrackedWriterAsync(SpaceAuthority row, string writerDid, CancellationToken ct)

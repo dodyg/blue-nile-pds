@@ -55,10 +55,14 @@ public sealed class SpaceFederationService(ActorRepositoryProvider actors, Accou
         if (!actors.Exists(did))
             return;
         await using var actor = actors.Open(did);
-        foreach (var pending in await actor.Spaces.GetDueNotificationsAsync(Now(), 8, ct))
+        var account = await accounts.GetAccountAsync(did, new(true, true));
+        if (account is { SoftDeleted: false, SuspendedAt: null, DeactivatedAt: null })
         {
-            var retry = await DispatchWriterAsync(did, pending, ct);
-            await actor.Spaces.FinishNotificationAsync(pending, retry ? RetryAt(pending.Attempts) : null, ct);
+            foreach (var pending in await actor.Spaces.GetDueNotificationsAsync(Now(), 8, ct))
+            {
+                var retry = await DispatchWriterAsync(did, pending, ct);
+                await actor.Spaces.FinishNotificationAsync(pending, retry ? RetryAt(pending.Attempts) : null, ct);
+            }
         }
 
         foreach (var pending in await actor.SpaceAuthority.GetDueDeliveriesAsync(Now(), 8, ct))

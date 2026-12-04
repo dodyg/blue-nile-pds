@@ -100,6 +100,35 @@ public class SpaceWriterStorageTests
     }
 
     [Test]
+    public async Task ImportsReferenceStarAndReexportsReferenceMetadataAsync()
+    {
+        var vector = JsonSerializer.Deserialize<JsonElement>(await File.ReadAllTextAsync(
+            Path.Combine(AppContext.BaseDirectory, "SpaceReference.json")));
+        var repoBytes = Convert.FromBase64String(vector.GetProperty("repoStar").GetString()!);
+        using var repoStream = new MemoryStream(repoBytes);
+        var repoReader = await SpaceStar.OpenAsync(repoStream, repoBytes.Length, CancellationToken.None);
+        var commit = SpaceRepoStar.ReadCommit(repoReader.Metadata);
+        var archive = await SpaceRepoArchive.ReadAsync(repoReader, commit, CancellationToken.None);
+        await Assert.That(archive.Records.Single().Cid).IsEqualTo(vector.GetProperty("cid").GetString());
+
+        var metaBytes = Convert.FromBase64String(vector.GetProperty("metaStar").GetString()!);
+        using var metaStream = new MemoryStream(metaBytes);
+        var metaReader = await SpaceStar.OpenAsync(metaStream, metaBytes.Length, CancellationToken.None);
+        var reference = SpaceMetaArchive.ReadReference(metaReader.Metadata);
+        var metadata = await SpaceMetaArchive.ReadAsync(metaReader, reference, CancellationToken.None);
+        await Assert.That(metadata.Writers.Single().Did).IsEqualTo(commit.Repo.Value);
+        await Assert.That(metadata.Members.Single().Read).IsTrue();
+        using var serialized = new MemoryStream();
+        await metadata.WriteAsync(serialized, CancellationToken.None);
+        await Assert.That(Convert.ToBase64String(serialized.ToArray())).IsEqualTo(Convert.ToBase64String(metaBytes));
+
+        using var oversized = new MemoryStream(metaBytes);
+        var limited = await SpaceStar.OpenAsync(oversized, metaBytes.Length - 1, CancellationToken.None);
+        await Assert.That(async () => await SpaceMetaArchive.ReadAsync(limited, reference, CancellationToken.None))
+            .Throws<InvalidDataException>();
+    }
+
+    [Test]
     public async Task ConcurrentWritersPreserveBothCommitsAsync()
     {
         const string did = "did:web:writer.example";

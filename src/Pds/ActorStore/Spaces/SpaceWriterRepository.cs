@@ -77,19 +77,22 @@ public sealed partial class SpaceWriterRepository
     }
 
     internal async Task<DefsCommit> ApplyWithinTransactionAsync(SpaceReference reference, IReadOnlyList<SpaceWrite> writes,
-        CancellationToken cancellationToken, Action<SpaceWrite>? authorize = null)
+        CancellationToken cancellationToken, Action<SpaceWrite>? authorize = null, string? importRevision = null)
     {
         if (_db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("A space write requires an active transaction.");
 
         var space = reference.ToString();
         var repo = await _db.SpaceRepos.FindAsync([space], cancellationToken);
-        var rev = TID.NextStr(repo?.Rev);
+        var baseline = repo?.Rev;
+        if (string.CompareOrdinal(importRevision, baseline) > 0)
+            baseline = importRevision;
+        var rev = TID.NextStr(baseline);
         var hash = new SpaceSetHash(repo?.HashState);
         var temporaryBlobs = new HashSet<string>(StringComparer.Ordinal);
 
         for (var index = 0; index < writes.Count; index++)
-            await ApplyWriteAsync(reference, rev, index, hash, writes[index], temporaryBlobs, authorize, cancellationToken);
+            await ApplyWriteAsync(reference, rev, index, hash, writes[index], temporaryBlobs, authorize, importRevision is not null, cancellationToken);
 
         foreach (var cid in temporaryBlobs)
         {
@@ -109,7 +112,15 @@ public sealed partial class SpaceWriterRepository
             repo.HashState = hash.GetState();
         }
 
-        await TrimHistoryAsync(space, rev, cancellationToken);
+        if (importRevision is not null)
+        {
+            await _db.SpaceRepoOps.Where(row => row.Space == space).ExecuteDeleteAsync(cancellationToken);
+            await _db.SpaceWriterNotifications.Where(row => row.Space == space).ExecuteDeleteAsync(cancellationToken);
+        }
+        else
+        {
+            await TrimHistoryAsync(space, rev, cancellationToken);
+        }
         var digest = hash.GetDigest();
         _db.SpaceWriterNotifications.Add(new SpaceWriterNotification { Space = space, Rev = rev, Digest = digest });
         await _db.SaveChangesAsync(cancellationToken);
@@ -159,7 +170,7 @@ public sealed partial class SpaceWriterRepository
     }
 
     private async Task ApplyWriteAsync(SpaceReference reference, string rev, int index, SpaceSetHash hash,
-        SpaceWrite write, HashSet<string> temporaryBlobs, Action<SpaceWrite>? authorize, CancellationToken cancellationToken)
+        SpaceWrite write, HashSet<string> temporaryBlobs, Action<SpaceWrite>? authorize, bool importing, CancellationToken cancellationToken)
     {
         var (uri, action, value) = write;
         if (uri.Space != reference || uri.Author != _did || !Enum.IsDefined(action))
@@ -206,10 +217,10 @@ public sealed partial class SpaceWriterRepository
             foreach (var blobCid in blobCids)
             {
                 var blob = await _db.Blobs.FindAsync([blobCid], cancellationToken);
-                if (blob is null || blob.Status == BlobStatus.GarbageCollected || !string.IsNullOrEmpty(blob.TakedownRef))
+                if (!importing && (blob is null || blob.Status == BlobStatus.GarbageCollected || !string.IsNullOrEmpty(blob.TakedownRef)))
                     throw new XRPCError(new InvalidRequestErrorDetail("The space record references an unavailable blob."));
 
-                if (blob.Status == BlobStatus.Temporary)
+                if (blob is { Status: BlobStatus.Temporary } && string.IsNullOrEmpty(blob.TakedownRef))
                     temporaryBlobs.Add(blobCid);
 
                 _db.SpaceRecordBlobs.Add(new SpaceRecordBlob { Space = space, Collection = collection, Rkey = key, BlobCid = blobCid });
@@ -227,10 +238,11 @@ public sealed partial class SpaceWriterRepository
             hash.Apply(collection, key, cid, remove: false);
         }
 
-        _db.SpaceRepoOps.Add(new SpaceRepoOp
-        {
-            Space = space, Rev = rev, Index = index, Collection = collection, Rkey = key, PreviousCid = previousCid, Cid = cid
-        });
+        if (!importing)
+            _db.SpaceRepoOps.Add(new SpaceRepoOp
+            {
+                Space = space, Rev = rev, Index = index, Collection = collection, Rkey = key, PreviousCid = previousCid, Cid = cid
+            });
         await _db.SaveChangesAsync(cancellationToken);
         // The next operation must work from SQLite, including cascaded blob reference deletes.
         foreach (var entry in _db.ChangeTracker.Entries<SpaceRecordBlob>().ToArray())

@@ -4,6 +4,7 @@ using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Pds.BlobStore;
 using BlueNilePds.Pds.Config;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -25,7 +26,7 @@ public class BlobGarbageCollectionTests
             var storePath = Path.Combine(storeDir, "store.sqlite");
 
             var options = new DbContextOptionsBuilder<ActorStoreDb>()
-                .UseSqlite($"Data Source={storePath}")
+                .UseSqlite($"Data Source={storePath};Pooling=False")
                 .Options;
             using (var seed = new ActorStoreDb(options))
             {
@@ -53,7 +54,7 @@ public class BlobGarbageCollectionTests
             var emptyStoreDir = Path.Combine(actorsDir, "shard", "did_plc_empty");
             Directory.CreateDirectory(emptyStoreDir);
             var emptyOptions = new DbContextOptionsBuilder<ActorStoreDb>()
-                .UseSqlite($"Data Source={Path.Combine(emptyStoreDir, "store.sqlite")}")
+                .UseSqlite($"Data Source={Path.Combine(emptyStoreDir, "store.sqlite")};Pooling=False")
                 .Options;
             using (var empty = new ActorStoreDb(emptyOptions))
             {
@@ -95,6 +96,11 @@ public class BlobGarbageCollectionTests
         {
             if (Directory.Exists(tempRoot))
             {
+                foreach (var store in Directory.EnumerateFiles(tempRoot, "store.sqlite", SearchOption.AllDirectories))
+                {
+                    using var connection = new SqliteConnection($"Data Source={store};");
+                    SqliteConnection.ClearPool(connection);
+                }
                 Directory.Delete(tempRoot, true);
             }
         }

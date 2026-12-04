@@ -1,5 +1,4 @@
-using System.Text;
-using BlueNilePds.Core.Common;
+using System.Runtime.CompilerServices;
 using ComAtproto.Space;
 using PeterO.Cbor;
 
@@ -7,45 +6,43 @@ namespace BlueNilePds.Core.CommonWeb.Spaces;
 
 public static class SpaceRepoStar
 {
-    public const string MediaType = "application/vnd.dasl.star";
-    private static readonly byte[] Magic = [0x2a, 0x6c, 0x01, 0x00];
-    private static readonly byte[] Pair = [1];
-    private static readonly byte[] End = [0];
+    private const string Profile = "atproto-space-repo";
+    public const string MediaType = SpaceStar.MediaType;
 
-    public static async Task WriteAsync(Stream output, DefsCommit commit,
+    public static Task WriteAsync(Stream output, DefsCommit commit,
         IAsyncEnumerable<(string Collection, string Key, byte[] Content)> records, CancellationToken ct)
     {
         var metadata = CBORObject.NewMap();
-        metadata.Add("$type", "atproto-space-repo");
+        metadata.Add("$type", Profile);
         metadata.Add("space", commit.Space);
         metadata.Add("repo", commit.Repo.Value);
         metadata.Add("rev", commit.Rev);
         metadata.Add("ver", commit.Ver);
         metadata.Add("data", CBORObject.FromObject(commit.Data));
-
-        await output.WriteAsync(Magic, ct);
-        await WriteFrameAsync(output, CanonicalDagCbor.Encode(metadata), ct);
-        await foreach (var (collection, key, content) in records.WithCancellation(ct))
-        {
-            await output.WriteAsync(Pair, ct);
-            await WriteFrameAsync(output, Encoding.ASCII.GetBytes(collection + "/" + key), ct);
-            await WriteFrameAsync(output, content, ct);
-        }
-        await output.WriteAsync(End, ct);
+        return SpaceStar.WriteAsync(output, metadata, EntriesAsync(records, ct), ct);
     }
 
-    private static async Task WriteFrameAsync(Stream output, byte[] bytes, CancellationToken ct)
+    public static DefsCommit ReadCommit(CBORObject metadata)
     {
-        var length = (uint)bytes.Length;
-        var prefix = new byte[5];
-        var index = 0;
-        while (length >= 128)
-        {
-            prefix[index++] = (byte)((length & 0x7f) | 0x80);
-            length >>= 7;
-        }
-        prefix[index++] = (byte)length;
-        await output.WriteAsync(prefix.AsMemory(0, index), ct);
-        await output.WriteAsync(bytes, ct);
+        var space = SpaceStar.String(metadata, "space");
+        var repo = SpaceStar.String(metadata, "repo");
+        var rev = SpaceStar.String(metadata, "rev");
+        var data = SpaceStar.Bytes(metadata, "data");
+        if (SpaceStar.String(metadata, "$type") != Profile || !Equals(metadata["ver"], CBORObject.FromObject(1)) ||
+            !SpaceReference.TryParse(space, out _) || repo is null || !SpaceReference.IsDid(repo) ||
+            !IsRevision(rev) || data is not { Length: 32 })
+            throw new InvalidDataException("Invalid STAR repo commit.");
+
+        return new DefsCommit { Space = space!, Repo = repo, Rev = rev!, Data = data, Ver = 1 };
+    }
+
+    public static bool IsRevision(string? value) => value is { Length: 13 } &&
+        value.All(c => c is >= '2' and <= '7' or >= 'a' and <= 'z');
+
+    private static async IAsyncEnumerable<(string Key, byte[] Content)> EntriesAsync(
+        IAsyncEnumerable<(string Collection, string Key, byte[] Content)> records, [EnumeratorCancellation] CancellationToken ct)
+    {
+        await foreach (var (collection, key, content) in records.WithCancellation(ct))
+            yield return (collection + "/" + key, content);
     }
 }

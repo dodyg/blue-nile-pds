@@ -39,7 +39,8 @@ public static class EndpointRegistration
 
         var adminApi = app.MapGroup("api/admin");
         adminApi.MapPendingAdminEndpoints();
-        adminApi.MapSpaceKemAdminEndpoints();
+        if (environment.PDS_SPACES_ENABLED)
+            adminApi.MapSpaceKemAdminEndpoints();
 
         var pending = app.MapGroup("api/pending");
         pending.MapPendingRegisterEndpoints();
@@ -109,7 +110,8 @@ public static class EndpointRegistration
         server.MapRequestPasswordResetEndpoints();
         server.MapResetPasswordEndpoints();
         server.MapReserveSigningKeyEndpoints();
-        server.MapReserveKemKeyEndpoints();
+        if (environment.PDS_SPACES_ENABLED)
+            server.MapReserveKemKeyEndpoints();
         server.MapGetServiceAuthEndpoints();
 
         var sync = xrpc.MapGroup("").WithTags("Sync");
@@ -132,10 +134,20 @@ public static class EndpointRegistration
         appGroup.MapGetPreferencesEndpoints();
         appGroup.MapPutPreferencesEndpoints();
 
-        xrpc.MapSpaceAuthorityEndpoints();
-        xrpc.MapSpaceWriterEndpoints();
-        xrpc.MapSpaceSyncEndpoints();
-        xrpc.MapSpaceFederationEndpoints();
+        if (environment.PDS_SPACES_ENABLED)
+        {
+            xrpc.MapSpaceAuthorityEndpoints();
+            xrpc.MapSpaceWriterEndpoints();
+            xrpc.MapSpaceSyncEndpoints();
+            xrpc.MapSpaceFederationEndpoints();
+            xrpc.MapSpaceMigrationEndpoints();
+        }
+        else
+        {
+            xrpc.MapMethods("com.atproto.space.{method}", ["GET", "POST"], () => Results.NotFound());
+            xrpc.MapMethods("com.atproto.memberspace.{method}", ["GET", "POST"], () => Results.NotFound());
+            server.MapPost("com.atproto.server.reserveKemKey", () => Results.NotFound());
+        }
 
         // AppViewProxy must be registered LAST — its catchall {nsid} must not override specific routes
         xrpc.MapAppViewProxyEndpoints();

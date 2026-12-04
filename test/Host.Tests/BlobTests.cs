@@ -5,6 +5,7 @@ using System.Net.WebSockets;
 using System.Text;
 using BlueNilePds.Core.CID;
 using BlueNilePds.Core.CommonWeb.Spaces;
+using BlueNilePds.Core.Crypto;
 using BlueNilePds.Host.Services;
 using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Pds.Sequencer.Db;
@@ -14,6 +15,7 @@ using BlueNilePds.Host.Tests.Infrastructure;
 using BlueNilePds.Pds.ActorStore;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using PeterO.Cbor;
 
 namespace BlueNilePds.Host.Tests;
@@ -44,7 +46,7 @@ public class BlobTests
         0x44, 0xAE, 0x42, 0x60, 0x82
     ];
 
-    private async Task<(AccountInfo account, string cid)> UploadBlobAsync(AccountInfo? account = null)
+    private async Task<(AccountInfo account, string cid)> UploadBlobAsync(AccountInfo? account = null, HttpClient? uploadClient = null)
     {
         account ??= await CreateAccountAsync();
         var png = CreateTestPng();
@@ -56,7 +58,7 @@ public class BlobTests
         request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
         request.Content.Headers.ContentLength = png.Length;
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessJwt);
-        var response = await Client.SendAsync(request);
+        var response = await (uploadClient ?? Client).SendAsync(request);
         response.EnsureSuccessStatusCode();
 
         var json = await AuthTestHelper.ReadJsonAsync(response);
@@ -214,6 +216,68 @@ public class BlobTests
         cmd.Parameters.AddWithValue("@cid", cid);
         return await cmd.ExecuteScalarAsync() as byte[]
             ?? throw new InvalidOperationException($"Block {cid} not found");
+    }
+
+    [Test]
+    public async Task DisabledSpacesKeepExistingPrivateBlobsOutOfPublicSync()
+    {
+        await using var factory = new TestWebAppFactory(new Dictionary<string, string?>
+        {
+            ["Config:PDS_SPACES_ENABLED"] = "false",
+            ["Config:PDS_ACCEPTING_SPACE_IMPORTS"] = "true"
+        });
+        using var client = factory.CreateClient();
+        var account = await AccountHelper.CreateAccountAsync(client);
+        var (_, cid) = await UploadBlobAsync(account, client);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var kem = services.GetRequiredService<ActorKemKeys>();
+        await Assert.That(kem.GetPublicKey(account.Did)).IsNull();
+        await Assert.That(services.GetServices<IHostedService>().OfType<SpaceNotificationWorker>().Any()).IsFalse();
+
+        using var recommended = new HttpRequestMessage(HttpMethod.Get, "/xrpc/com.atproto.identity.getRecommendedDidCredentials");
+        recommended.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessJwt);
+        using var credentials = await client.SendAsync(recommended);
+        credentials.EnsureSuccessStatusCode();
+        var methods = (await AuthTestHelper.ReadJsonAsync(credentials)).GetProperty("verificationMethods");
+        await Assert.That(methods.TryGetProperty(SpaceKem.VerificationMethod, out _)).IsFalse();
+        await Assert.That(kem.GetPublicKey(account.Did)).IsNull();
+
+        var path = $"at:space/did:example:authority/com.example.forum/private/{account.Did}/app.bsky.feed.post/shared";
+        if (!SpaceRecordUri.TryParse(path, out var record))
+            throw new InvalidOperationException("Invalid space test URI.");
+
+        var value = JsonSerializer.SerializeToElement(new
+        {
+            image = new Dictionary<string, object>
+            {
+                ["$type"] = "blob",
+                ["ref"] = new Dictionary<string, string> { ["$link"] = cid },
+                ["mimeType"] = "image/png",
+                ["size"] = CreateTestPng().Length
+            }
+        });
+        var provider = services.GetRequiredService<ActorRepositoryProvider>();
+        await using (var actor = provider.Open(account.Did))
+        {
+            await actor.Spaces.ApplyWritesAsync(record.Space, [new(record, SpaceWriteAction.Create, value)]);
+            await Assert.That(await actor.Spaces.GetBlobAsync(record.Space, Cid.FromString(cid))).IsNotNull();
+        }
+
+        using var get = await client.GetAsync($"/xrpc/com.atproto.sync.getBlob?did={account.Did}&cid={cid}");
+        await Assert.That(get.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        using var list = await client.GetAsync($"/xrpc/com.atproto.sync.listBlobs?did={account.Did}");
+        list.EnsureSuccessStatusCode();
+        await Assert.That((await AuthTestHelper.ReadJsonAsync(list)).GetProperty("cids").GetArrayLength()).IsEqualTo(0);
+
+        using var spaces = await client.GetAsync("/xrpc/com.atproto.space.listSpaces");
+        await Assert.That(spaces.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        using var import = await client.PostAsync("/xrpc/com.atproto.space.importRepo", null);
+        await Assert.That(import.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        using var membership = await client.PostAsync("/xrpc/com.atproto.memberspace.putMembers", null);
+        await Assert.That(membership.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        using var reserve = await client.PostAsync("/xrpc/com.atproto.server.reserveKemKey", null);
+        await Assert.That(reserve.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     }
 
     [Test]

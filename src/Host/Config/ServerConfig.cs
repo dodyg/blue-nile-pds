@@ -457,7 +457,8 @@ public record ServerConfig
         services.AddScoped<SpaceFederationProof>();
         services.AddScoped<SpaceFederationService>();
         services.AddScoped<SpaceFederationTransport>();
-        services.AddHostedService<SpaceNotificationWorker>();
+        if (config._env.PDS_SPACES_ENABLED)
+            services.AddHostedService<SpaceNotificationWorker>();
         services.AddScoped<SpaceKemEnrollment>();
         services.AddMemoryCache();
         services.AddScoped<ILexiconDocumentResolver, LexiconDocumentResolver>();

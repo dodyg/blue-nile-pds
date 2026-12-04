@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BlueNilePds.Core.CommonWeb.Spaces;
+using BlueNilePds.Host.Configuration;
 
 namespace BlueNilePds.Host.Services.OAuth;
 
@@ -9,7 +10,7 @@ public sealed record ResolvedSpacePermissions(string[] Grants, SpacePermissionSe
     public bool RequiresConsent => Grants.Length > 0 || Sets.Length > 0;
 }
 
-public sealed class SpacePermissionResolver(ILexiconDocumentResolver lexicons)
+public sealed class SpacePermissionResolver(ILexiconDocumentResolver lexicons, ServerEnvironment environment)
 {
     public async Task<ResolvedSpacePermissions> ResolveAsync(string scope, CancellationToken cancellationToken)
     {
@@ -23,7 +24,7 @@ public sealed class SpacePermissionResolver(ILexiconDocumentResolver lexicons)
         {
             if (SpacePermission.IsSpaceScope(item))
             {
-                if (SpacePermission.Parse(item) is null)
+                if (!environment.PDS_SPACES_ENABLED || SpacePermission.Parse(item) is null)
                     throw new JsonException("Invalid Spaces permission.");
                 grants.Add(item);
                 continue;
@@ -36,6 +37,8 @@ public sealed class SpacePermissionResolver(ILexiconDocumentResolver lexicons)
             var id = GetSetId(item);
             var document = await lexicons.ResolveAsync(id, cancellationToken);
             var set = ReadSet(id, document);
+            if (!environment.PDS_SPACES_ENABLED && set.Grants.Count > 0)
+                throw new JsonException("Spaces permissions are disabled.");
             sets.Add(set);
             grants.UnionWith(set.Grants);
         }

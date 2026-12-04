@@ -16,6 +16,7 @@ import {
   serializeRecord,
   spaceHostAud,
   writeRepoStar,
+  writeSpaceMetaStar,
 } from '@atproto/space'
 
 const authority = 'did:example:space'
@@ -31,6 +32,19 @@ const repoCommit = new RepoCommit().add(collection, rkey, record.cid)
 const commit = repoCommit.toCommit({ space, repo, rev })
 const archive = []
 for await (const bytes of writeRepoStar(commit, [record])) archive.push(bytes)
+const meta = []
+for await (const bytes of writeSpaceMetaStar({
+  space,
+  policy: {
+    $type: 'com.atproto.memberspace.policy', publicRead: false, publicWrite: false,
+    publishPolicy: true, publishMembers: true,
+  },
+  policyState: [{
+    key: `com.atproto.memberspace.member/${repo}`,
+    value: { $type: 'com.atproto.memberspace.member', read: true, write: false },
+  }],
+  writers: [{ did: repo, repoRev: rev, spaceRev: rev, data: commit.data }],
+})) meta.push(bytes)
 
 // Public test keys only. Freeze the clock and randomness for fixture generation.
 const testKey = (value) => P256Keypair.import(value.toString(16).padStart(64, '0'))
@@ -62,6 +76,7 @@ console.log(JSON.stringify({
   commit: { ...commit, data: { $bytes: b64(commit.data).replace(/=+$/, '') } },
   commitCbor: b64(encode(commit)),
   repoStar: b64(Buffer.concat(archive)),
+  metaStar: b64(Buffer.concat(meta)),
   iat: Date.now() / 1000, issuerKey: issuer.did(), holderKey: holder.did(), kemKey: kem.did(),
   delegationToken, credential, attestation, requestHeaders,
   sharedSecret: b64(sharedSecret),

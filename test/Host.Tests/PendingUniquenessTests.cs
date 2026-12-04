@@ -11,7 +11,7 @@ public class PendingUniquenessTests
         tempRoot = Path.Combine(Path.GetTempPath(), "pending-uniqueness-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         return new DbContextOptionsBuilder<PendingAccountsDb>()
-            .UseSqlite($"Data Source={Path.Combine(tempRoot, "pending.sqlite")}")
+            .UseSqlite($"Data Source={Path.Combine(tempRoot, "pending.sqlite")};Pooling=False")
             .Options;
     }
 

@@ -19,7 +19,7 @@ public static class SpaceAuthorityEndpoints
         account.MapGet("com.atproto.space.getSpace", GetAsync);
         account.MapPost("com.atproto.space.updateSpace", UpdateAsync).RequireRateLimiting("repo-write");
         account.MapPost("com.atproto.space.deleteSpace", DeleteAsync).RequireRateLimiting("repo-write");
-        account.MapGet("com.atproto.space.listSpaces", ListSpacesAsync);
+        group.MapGet("com.atproto.space.listSpaces", ListSpacesAsync);
         account.MapPost("com.atproto.space.removeWriter", RemoveWriterAsync).RequireRateLimiting("repo-write");
         account.MapGet("com.atproto.space.getDelegationToken", GetDelegation).RequireRateLimiting("auth-sensitive");
         account.MapGet("com.atproto.memberspace.listMembers", ListMembersAsync);
@@ -90,7 +90,7 @@ public static class SpaceAuthorityEndpoints
         return Results.Ok();
     }
 
-    private static async Task<IResult> ListSpacesAsync(HttpContext context, ActorRepositoryProvider actors,
+    private static async Task<IResult> ListSpacesAsync(HttpContext context, ActorRepositoryProvider actors, AuthVerifier verifier,
         CancellationToken ct, string? spaceDid, string? spaceType, string? cursor, int limit = 50)
     {
         ValidateLimit(limit, 100);
@@ -100,7 +100,7 @@ public static class SpaceAuthorityEndpoints
         if (cursor is not null && !SpaceReference.TryParse(cursor, out _))
             throw Error("InvalidCursor", "Invalid space cursor.");
 
-        var auth = context.GetAuthOutput().AccessCredentials;
+        var auth = await SpaceMigrationEndpoints.RecoveryAccountAsync(context, verifier);
         if (auth.IsOAuth && !auth.SpaceGrants.Any(scope => SpacePermission.Parse(scope)?.AllowsListing(auth.Did, spaceDid, spaceType) == true))
             throw Error("NotAuthorized", "The OAuth grant does not allow the requested listing filters.");
 

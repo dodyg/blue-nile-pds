@@ -6,10 +6,7 @@ namespace BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Server;
 
 public static class GetServiceAuthEndpoints
 {
-    private static readonly HashSet<string> PrivilegedMethods = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "com.atproto.server.createAccount"
-    };
+    private const string CreateAccount = "com.atproto.server.createAccount";
 
     private static readonly HashSet<string> ProtectedMethods = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -71,7 +68,8 @@ public static class GetServiceAuthEndpoints
         if (!string.IsNullOrWhiteSpace(lxm) && ProtectedMethods.Contains(lxm))
             throw new XRPCError(new InvalidRequestErrorDetail("Bad token method"));
 
-        if (!string.IsNullOrWhiteSpace(lxm) && PrivilegedMethods.Contains(lxm) && !auth.AccessCredentials.IsPrivileged)
+        if (string.Equals(lxm, CreateAccount, StringComparison.OrdinalIgnoreCase) &&
+            (auth.AccessCredentials.IsOAuth || auth.AccessCredentials.Scope != AuthVerifier.ScopeMap[AuthVerifier.AuthScope.Access]))
             throw new XRPCError(new InvalidRequestErrorDetail($"insufficient access to request a service auth token for the following method: {lxm}"));
 
         var token = serviceJwtBuilder.CreateServiceJwt(did, aud, lxm, exp);
