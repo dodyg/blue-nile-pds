@@ -94,7 +94,7 @@ public class BackgroundJobWorker : BackgroundService
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        _queue.Writer.Complete();
+        _queue.Writer.TryComplete();
         if (_processingTask != null)
         {
             await _processingTask.WaitAsync(cancellationToken);

@@ -23,7 +23,7 @@ This document is a structured map of the `blue-nile-pds` codebase. Read this fir
 BlueNilePds.slnx
 ├── src/Host/              ASP.NET Core host (web app entry point, Minimal API endpoints, middleware, services)
 ├── src/Tools/PdsAdmin.Cli/            Admin CLI tool (ConsoleAppFramework)
-├── src/Tools/Migration/             Batch actor store migration utility (DurableTask)
+├── src/Tools/Migration/             Offline batch actor store migration utility
 ├── src/Pds/          PDS-specific service libraries
 │   ├── AccountManager/        Account CRUD, auth tokens, invites, passwords
 │   ├── ActorStore/            Per-actor repo storage (SQLite per DID)
@@ -477,7 +477,7 @@ Config from `pdsenv.json` (`PdsHostname`, `PdsAdminPassword`).
 
 ## 13. Migration Tool (`src/Tools/Migration/`)
 
-Uses DurableTask to batch-migrate all per-actor SQLite databases. Discovers actor DBs under `PDS_DATA_DIRECTORY/actors/`, runs EF migrations sequentially, rolls back on failure.
+Runs the per-actor EF SQLite migrations offline. Pass the configured actor-store directory with `dotnet run --project src/Tools/Migration -- <actor-store-directory>`. The tool stops on error and skips completed stores on retry.
 
 ---
 
@@ -505,8 +505,6 @@ Uses DurableTask to batch-migrate all per-actor SQLite databases. Discovers acto
 | `AWSSDK.S3` | S3 blob storage backend |
 | `Microsoft.EntityFrameworkCore.Sqlite` | SQLite ORM for all databases |
 | `Microsoft.EntityFrameworkCore.Design` | EF Core design-time tooling for migrations |
-| `Microsoft.Azure.DurableTask.Core` | Durable task framework for migration tool |
-| `Microsoft.DurableTask.SqlServer` | SQL Server backend for DurableTask (migration tool) |
 | `StackExchange.Redis` | Redis client for `RedisScratchCache` |
 | `Microsoft.AspNetCore.OpenApi` | OpenAPI support — referenced but not configured in Program.cs |
 | `Microsoft.AspNetCore.Mvc.Testing` | Integration test host (`WebApplicationFactory`) for Host.Tests |

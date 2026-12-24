@@ -2,6 +2,7 @@ using System.Text.Json;
 using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.AccountManager.Db;
 using BlueNilePds.Pds.ActorStore;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Pds.ActorStore.Repo;
 using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Middleware;
@@ -223,6 +224,7 @@ public static class ApplyWritesEndpoints
                         if (string.IsNullOrWhiteSpace(create.Collection) || create.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
                             throw new XRPCError(new InvalidRequestErrorDetail("Invalid create."));
                         var tolerance = TimeSpan.FromMilliseconds(env.PDS_RECORD_CREATED_AT_FUTURE_TOLERANCE_MS);
+                        SpaceWriterRepository.AssertUserCollection(create.Collection);
                         var preparedCreate = Prepare.PrepareCreate(did, create.Collection, create.Rkey, null, create.Value, validate, tolerance);
                         writes.Add(preparedCreate);
                         break;
@@ -234,6 +236,7 @@ public static class ApplyWritesEndpoints
                             throw new XRPCError(new InvalidRequestErrorDetail("Invalid update."));
                         Cid? swapRecordCid = swapRecord != null ? Cid.FromString(swapRecord) : null;
                         var tolerance = TimeSpan.FromMilliseconds(env.PDS_RECORD_CREATED_AT_FUTURE_TOLERANCE_MS);
+                        SpaceWriterRepository.AssertUserCollection(update.Collection);
                         var preparedUpdate = Prepare.PrepareUpdate(did, update.Collection, update.Rkey, swapRecordCid, update.Value, validate, tolerance);
                         writes.Add(preparedUpdate);
                         break;
@@ -242,6 +245,7 @@ public static class ApplyWritesEndpoints
                     {
                         if (string.IsNullOrWhiteSpace(delete.Collection) || string.IsNullOrWhiteSpace(delete.Rkey))
                             throw new XRPCError(new InvalidRequestErrorDetail("Invalid delete."));
+                        SpaceWriterRepository.AssertUserCollection(delete.Collection);
                         var preparedDelete = Prepare.PrepareDelete(did, delete.Collection, delete.Rkey, swapRecord != null ? Cid.FromString(swapRecord) : null);
                         writes.Add(preparedDelete);
                         break;

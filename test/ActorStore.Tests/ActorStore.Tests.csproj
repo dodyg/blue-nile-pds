@@ -14,6 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="../Common.Tests/Fixtures/Spaces/reference.json" Link="SpaceReference.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\src\Pds\ActorStore\ActorStore.csproj" />
   </ItemGroup>
 

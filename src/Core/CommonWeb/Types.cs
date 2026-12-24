@@ -6,12 +6,12 @@ public class DidDocument
 {
     [JsonPropertyName("id")] public required string Id { get; init; }
 
-    [JsonPropertyName("alsoKnownAs")] public required string[]? AlsoKnownAs { get; init; }
+    [JsonPropertyName("alsoKnownAs")] public string[]? AlsoKnownAs { get; init; }
 
     [JsonPropertyName("verificationMethod")]
-    public required VerificationMethod[]? VerificationMethod { get; init; }
+    public VerificationMethod[]? VerificationMethod { get; init; }
 
-    [JsonPropertyName("service")] public required Service[]? Service { get; init; }
+    [JsonPropertyName("service")] public Service[]? Service { get; init; }
 }
 
 public class VerificationMethod
@@ -23,7 +23,7 @@ public class VerificationMethod
     [JsonPropertyName("controller")] public required string Controller { get; init; }
 
     [JsonPropertyName("publicKeyMultibase")]
-    public required string? PublicKeyMultibase { get; init; }
+    public string? PublicKeyMultibase { get; init; }
 }
 
 public class Service

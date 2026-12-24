@@ -1,4 +1,5 @@
-﻿using BlueNilePds.Pds.ActorStore.Db;
+﻿using System.Collections.Concurrent;
+using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Pds.BlobStore;
 using BlueNilePds.Pds.Config;
 using BlueNilePds.Core.Crypto;
@@ -14,6 +15,7 @@ public class ActorRepositoryProvider
     private readonly ActorStoreConfig _config;
     private readonly BlobStoreFactory _blobStoreFactory;
     private readonly ILoggerFactory _loggerFactory;
+    private readonly ConcurrentDictionary<string, byte> _migratedStores = new();
 
     public ActorRepositoryProvider(ActorStoreConfig config, BlobStoreFactory blobStoreFactory, ILoggerFactory loggerFactory)
     {
@@ -71,12 +73,16 @@ public class ActorRepositoryProvider
             .UseSqlite(connectionString)
             .UseLoggerFactory(_loggerFactory);
 
-        #if DEBUG
-            options = options.EnableSensitiveDataLogging();
-        #endif
         var actorStoreDb = new ActorStoreDb(options.Options);
         try
         {
+            if (!_migratedStores.ContainsKey(dbLocation))
+            {
+                if (actorStoreDb.Database.GetPendingMigrations().Any())
+                    actorStoreDb.Database.Migrate();
+
+                _migratedStores.TryAdd(dbLocation, 0);
+            }
             _ = actorStoreDb.RepoRoots.AsNoTracking().FirstOrDefault();
         }
         catch
@@ -116,12 +122,10 @@ public class ActorRepositoryProvider
             .UseSqlite(connectionString)
             .UseLoggerFactory(_loggerFactory);
 
-        #if DEBUG
-            options = options.EnableSensitiveDataLogging();
-        #endif
 
         var actorStoreDb = new ActorStoreDb(options.Options);
         actorStoreDb.Database.Migrate();
+        _migratedStores.TryAdd(location.DbLocation, 0);
 
         var blobStore = _blobStoreFactory.Create(did);
         var logger = _loggerFactory.CreateLogger<ActorRepository>();
@@ -133,6 +137,7 @@ public class ActorRepositoryProvider
         // TODO: delete blobstore
         var location = GetLocation(did);
 
+        _migratedStores.TryRemove(location.DbLocation, out _);
         if (Directory.Exists(location.Directory))
         {
             Directory.Delete(location.Directory, true);

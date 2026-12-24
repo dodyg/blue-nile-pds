@@ -3,6 +3,7 @@
         <ItemGroup>
         <PackageReference Include="Secp256k1.Net" />
         <PackageReference Include="SimpleBase" />
+        <PackageReference Include="BouncyCastle.Cryptography" Aliases="SpaceCrypto" PrivateAssets="compile" />
     </ItemGroup>
 
 </Project>

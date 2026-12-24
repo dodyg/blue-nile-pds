@@ -4,6 +4,8 @@
         <ProjectReference Include="../BlobStore/BlobStore.csproj" />
         <ProjectReference Include="..\..\Core\Cid\CID.csproj" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+        <PackageReference Include="BouncyCastle.Cryptography" Aliases="SpaceCrypto" PrivateAssets="compile" />
+        <ProjectReference Include="../../Core/CommonWeb/CommonWeb.csproj" />
         <ProjectReference Include="..\..\Core\Did\DidLib.csproj" />
         <ProjectReference Include="..\..\Core\Handle\Handle.csproj" />
         <ProjectReference Include="..\..\Core\Repo\Repo.csproj" />

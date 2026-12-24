@@ -1,3 +1,4 @@
+﻿using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Core.Did;
 using BlueNilePds.Core.Handle;
 using BlueNilePds.Core.Identity;
@@ -28,7 +29,7 @@ public static class UpdateAccountHandleAdminEndpoints
         SecretsConfig secretsConfig,
         ServiceConfig serviceConfig,
         ILogger<Program> logger,
-        IDidCache didCache)
+        IDidCache didCache, ActorKemKeys kemKeys)
     {
         var did = (string)request.Did;
         if (string.IsNullOrWhiteSpace(did) || string.IsNullOrWhiteSpace(request.Handle))
@@ -52,7 +53,7 @@ public static class UpdateAccountHandleAdminEndpoints
                 serviceConfig.PublicUrl,
                 [secretsConfig.PlcRotationKey.Did()],
                 prevCid,
-                secretsConfig.PlcRotationKey);
+                secretsConfig.PlcRotationKey, kemKeys.GetPublicKey(did));
             await plcClient.SendOperationAsync(did, op);
         }
         catch (Exception e)

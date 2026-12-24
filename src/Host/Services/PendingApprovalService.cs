@@ -1,3 +1,5 @@
+﻿using BlueNilePds.Core.Crypto;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using System.Text.Json;
 using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.AccountManager.Db;
@@ -21,6 +23,7 @@ public class PendingApprovalService
     private readonly ServiceConfig _serviceConfig;
     private readonly SecretsConfig _secretsConfig;
     private readonly ReservedSigningKeyStore _reservedSigningKeyStore;
+    private readonly ActorKemKeys _kemKeys;
 
     public PendingApprovalService(
         AccountRepository accountRepository,
@@ -30,7 +33,7 @@ public class PendingApprovalService
         IdentityConfig identityConfig,
         ServiceConfig serviceConfig,
         SecretsConfig secretsConfig,
-        ReservedSigningKeyStore reservedSigningKeyStore)
+        ReservedSigningKeyStore reservedSigningKeyStore, ActorKemKeys kemKeys)
     {
         _accountRepository = accountRepository;
         _actorRepositoryProvider = actorRepositoryProvider;
@@ -40,6 +43,7 @@ public class PendingApprovalService
         _serviceConfig = serviceConfig;
         _secretsConfig = secretsConfig;
         _reservedSigningKeyStore = reservedSigningKeyStore;
+        _kemKeys = kemKeys;
     }
 
     public async Task<ApprovalResult> CreatePdsAccountAsync(
@@ -58,14 +62,17 @@ public class PendingApprovalService
         if (_identityConfig.EntrywayPlcRotationKey != null)
             rotationKeys = [_identityConfig.EntrywayPlcRotationKey, .. rotationKeys];
 
-        var plcCreate = await Core.Did.Operations.CreateOpAsync(signingKey.Did(), handle, _serviceConfig.PublicUrl, rotationKeys, _secretsConfig.PlcRotationKey);
+        using var kem = SpaceKem.CreateKey();
+        var plcCreate = await Core.Did.Operations.CreateOpAsync(signingKey.Did(), handle, _serviceConfig.PublicUrl, rotationKeys, _secretsConfig.PlcRotationKey, SpaceKem.GetPublicKey(kem));
         var did = plcCreate.Did;
         var plcOp = plcCreate.Op;
 
-        await _plcClient.SendOperationAsync(did, plcOp);
+
 
         var writes = BuildInitialWrites(did, location, accountType);
         await using var actorStoreDb = _actorRepositoryProvider.Create(did, signingKey);
+        _kemKeys.StoreReservedKey(did, kem);
+        await _plcClient.SendOperationAsync(did, plcOp);
         var commit = await actorStoreDb.TransactRepoAsync(async repo => await repo.Repo.CreateRepoAsync(writes));
 
         await _accountRepository.CreateAccountAsync(

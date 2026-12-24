@@ -14,6 +14,8 @@ public class AccountManagerDb : DbContext
     {
     }
 
+    public DbSet<SpaceAttestationReplay> SpaceAttestationReplays => Set<SpaceAttestationReplay>();
+
     public DbSet<Actor> Actors { get; set; }
 
     public DbSet<Account> Accounts { get; set; }

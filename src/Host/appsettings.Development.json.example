@@ -12,6 +12,8 @@
     "PDS_PORT": 2583,
     "PDS_HOSTNAME": "example.com",
     "PDS_SERVICE_NAME": "Example PDS",
+    "PDS_SPACES_ENABLED": false,
+    "PDS_ACCEPTING_SPACE_IMPORTS": false,
     "PDS_DATA_DIRECTORY": "~/.pds_data/data",
     "PDS_BLOBSTORE_DISK_LOCATION": "~/.pds_data/blocks",
     "PDS_BLOBSTORE_DISK_TMP_LOCATION": "~/.pds_data/temp",

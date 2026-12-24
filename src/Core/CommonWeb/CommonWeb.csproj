@@ -20,6 +20,8 @@
     <Import Project="..\..\..\libs\CarpaNet\src\CarpaNet\build\CarpaNet.targets" />
 
     <ItemGroup>
+        <ProjectReference Include="..\Common\Common.csproj" />
+        <ProjectReference Include="..\Crypto\Crypto.csproj" />
         <ProjectReference Include="..\..\Pds\Pds.Xrpc\Xrpc.csproj" />
     </ItemGroup>
 

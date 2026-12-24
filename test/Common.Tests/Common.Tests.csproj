@@ -16,6 +16,8 @@
 
     <ItemGroup>
         <ProjectReference Include="..\..\src\Core\Common\Common.csproj" />
+        <ProjectReference Include="..\..\src\Core\CommonWeb\CommonWeb.csproj" />
+        <None Update="Fixtures/Spaces/*.json" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
 </Project>

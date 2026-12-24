@@ -1,172 +1,61 @@
-﻿using BlueNilePds.Pds.ActorStore.Db;
-using DurableTask.Core;
-using DurableTask.SqlServer;
+using BlueNilePds.Pds.ActorStore.Db;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
-
-// this is used to run migrate all actor stores in the PDS data directory to latest migration
-// this needs a lot of improvements later
-
-string ExpandPath(string path)
-{
-    if (string.IsNullOrEmpty(path))
-        return path;
-
-    if (path.StartsWith("~/"))
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[2..]);
-
-    if (path == "~")
-        return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
-    return path;
-}
-
-
 
 if (args.Length != 1)
 {
-    // this should be derived from the current migrations state, but we will improve later
-    Console.WriteLine("Enter the migration name to reverse too if migration process fails.");
-    Console.WriteLine("Usage: dotnet run [MigrationNameToReverse]");
-    return;
-}
-var migrationNameToReverse = args[0];
-
-
-var dataPath = Environment.GetEnvironmentVariable("PDS_DATA_DIRECTORY");
-if (string.IsNullOrEmpty(dataPath))
-{
-    throw new Exception("PDS_DATA_DIRECTORY environment variable is not set.");
+    Console.Error.WriteLine("Usage: dotnet run --project src/Tools/Migration -- <actor-store-directory>");
+    return 2;
 }
 
-dataPath = ExpandPath(dataPath);
-var actorBasePath = Path.Join(dataPath, "actors");
-if (!Directory.Exists(actorBasePath))
+var actorDirectory = Path.GetFullPath(args[0]);
+if (!Directory.Exists(actorDirectory))
 {
-    throw new Exception($"Actor base directory does not exist: {actorBasePath}");
+    Console.Error.WriteLine($"Actor store directory does not exist: {actorDirectory}");
+    return 2;
 }
 
-
-var actorDirs = Directory.GetDirectories(actorBasePath);
-var actorDbPaths = new List<string>();
-foreach (var actorHashDir in actorDirs)
+var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
+var upgraded = 0;
+var current = 0;
+foreach (var shard in Directory.EnumerateDirectories(actorDirectory, "*", options))
 {
-    var actorDidDir = Directory.GetDirectories(actorHashDir).First();
-
-    var dbPath = Path.Join(actorDidDir, "store.sqlite");
-    if (File.Exists(dbPath))
+    foreach (var actor in Directory.EnumerateDirectories(shard, "*", options))
     {
-        actorDbPaths.Add(dbPath);
-    }
-}
+        var path = Path.Combine(actor, "store.sqlite");
+        if (!File.Exists(path))
+            continue;
 
-
-var connString = Environment.GetEnvironmentVariable("SQL_DTFX_CONNECTION_STRING");
-
-if (string.IsNullOrEmpty(connString))
-{
-    throw new Exception("SQL_DTFX_CONNECTION_STRING environment variable is not set.");
-}
-
-var settings = new SqlOrchestrationServiceSettings(connString);
-
-var loggerFactory = LoggerFactory.Create(builder =>
-{
-    builder.AddSimpleConsole(options => options.SingleLine = true);
-});
-
-var provider = new SqlOrchestrationService(settings);
-
-await provider.CreateIfNotExistsAsync();
-
-
-TaskHubWorker hubWorker = await new TaskHubWorker(provider)
-    .AddTaskOrchestrations(typeof(MigrateOrchestration))
-    .AddTaskActivities(typeof(MigrateActivity))
-    .StartAsync();
-
-
-var client = new TaskHubClient(provider, loggerFactory: loggerFactory);
-
-var instance = await client.CreateOrchestrationInstanceAsync(typeof(MigrateOrchestration),
-    new OrchestrationInput(actorDbPaths.ToArray(), migrationNameToReverse));
-
-await client.WaitForOrchestrationAsync(instance, TimeSpan.FromHours(1));
-
-
-
-
-
-public record OrchestrationInput(string[] ActorDbPaths, string MigrationNameToReverse);
-
-public class MigrateOrchestration : TaskOrchestration<string, OrchestrationInput>
-{
-    public override Task<string> RunTask(OrchestrationContext context, OrchestrationInput input)
-    {
-        var actorDbPaths = input.ActorDbPaths;
-        for (int i = 0; i < actorDbPaths.Length; i++)
+        try
         {
-            var dbPath = actorDbPaths[i];
-
-            try
+            var connection = new SqliteConnectionStringBuilder
             {
-                var activityInput = new MigrationInput(dbPath, null);
-                var result = context.ScheduleTask<MigrationInput>(typeof(MigrateActivity), activityInput);
+                DataSource = path,
+                Mode = SqliteOpenMode.ReadWrite,
+                Pooling = false
+            };
+            var dbOptions = new DbContextOptionsBuilder<ActorStoreDb>()
+                .UseSqlite(connection.ToString())
+                .Options;
+            await using var db = new ActorStoreDb(dbOptions);
+            if ((await db.Database.GetPendingMigrationsAsync()).Any())
+            {
+                await db.Database.MigrateAsync();
+                upgraded++;
+                Console.WriteLine($"Upgraded {path}");
             }
-            catch (Exception)
+            else
             {
-                for (int j = i - 1; j >= 0; j--)
-                {
-                    var dbPathToCompensate = actorDbPaths[j];
-                    try
-                    {
-                        var activityInput = new MigrationInput(dbPathToCompensate, input.MigrationNameToReverse);
-                        var result = context.ScheduleTask<MigrationInput>(typeof(MigrateActivity), activityInput);
-                    }
-                    catch (Exception revertEx)
-                    {
-                        // log and continue
-                        Console.WriteLine($"Failed to revert migration for actor at {dbPathToCompensate}: {revertEx.Message}");
-                    }
-                }
-                throw;
+                current++;
             }
         }
-
-        return Task.FromResult("Migration completed successfully.");
-    }
-
-}
-
-
-
-
-public record MigrationInput(string DbPath, string? MigrationName);
-
-public class MigrateActivity : TaskActivity<MigrationInput, string>
-{
-
-    protected override string Execute(TaskContext context, MigrationInput input)
-    {
-
-
-        if (!File.Exists(input.DbPath))
+        catch (Exception error)
         {
-            throw new Exception($"Actor database not found at {input.DbPath}");
+            Console.Error.WriteLine($"Stopped at {path} after upgrading {upgraded} stores: {error.Message}");
+            return 1;
         }
-
-        var connectionString = $"Data Source={input.DbPath};";
-
-        var options = new DbContextOptionsBuilder<ActorStoreDb>()
-            .UseSqlite(connectionString)
-            .Options;
-
-        Console.WriteLine($"Migrating actor at {input.DbPath} to {input.MigrationName ?? "latest"}");
-        using var db = new ActorStoreDb(options);
-
-        db.Database.Migrate();
-        Console.WriteLine($"Migration completed for actor at {input.DbPath}");
-
-        return $"Migrated actor at {input.DbPath}";
     }
 }
+
+Console.WriteLine($"Upgraded {upgraded} stores. Already current: {current}.");
+return 0;

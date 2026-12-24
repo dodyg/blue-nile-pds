@@ -33,6 +33,26 @@ public class PlcClient
         return block.Cid.ToString();
     }
 
+    public async Task<(AtProtoOp Operation, string Cid)?> GetCurrentOperationAsync(string did,
+        CancellationToken cancellationToken = default)
+    {
+        using var response = await _client.GetAsync($"{_config.Host}/{did}/log", cancellationToken);
+        response.EnsureSuccessStatusCode();
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        var entries = document.RootElement;
+        if (entries.GetArrayLength() == 0)
+            return null;
+
+        var value = CBORObject.FromJSONString(entries[entries.GetArrayLength() - 1].GetRawText());
+        if (value["type"].AsString() != "plc_operation")
+            return null;
+        var bytes = CanonicalDagCbor.Encode(value);
+        var hash = Multiformats.Hash.Multihash.Encode(System.Security.Cryptography.SHA256.HashData(bytes), Multiformats.Hash.HashType.SHA2_256);
+        var cid = BlueNilePds.Core.CID.Cid.NewV1((ulong)Multiformats.Codec.MulticodecCode.MerkleDAGCBOR, hash);
+        return (AtProtoOp.FromCborObject(value), cid.ToString());
+    }
+
     public async Task SendOperationAsync(string did, SignedOp<AtProtoOp> op)
     {
         using var postReq = new HttpRequestMessage(HttpMethod.Post, $"{_config.Host}/{did}");
