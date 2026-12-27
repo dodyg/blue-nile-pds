@@ -97,6 +97,14 @@ public static class SubscribeReposEndpoints
                     await webSocket.SendAsync(buffer, WebSocketMessageType.Binary, true, cancellationToken);
                     logger.LogDebug("Sent handle event seq {Seq} for {Repo}", evt.Seq, handle.Evt.Did);
                 }
+                else if (evt.Type == TypedCommitType.Identity && evt is TypedIdentityEvt identity)
+                {
+                    var header = CBORObject.NewMap().Add("t", "#identity").Add("op", FrameOperation).EncodeToBytes(cborOpts);
+                    var evtBlob = identity.Evt.ToCborObject().Add("seq", evt.Seq).Add("time", evt.Time.ToString("O")).EncodeToBytes(cborOpts);
+                    byte[] buffer = [.. header, .. evtBlob];
+                    await webSocket.SendAsync(buffer, WebSocketMessageType.Binary, true, cancellationToken);
+                    logger.LogDebug("Sent identity event seq {Seq} for {Repo}", evt.Seq, identity.Evt.Did);
+                }
                 else if (evt.Type == TypedCommitType.Account && evt is TypedAccountEvt account)
                 {
                     var header = CBORObject.NewMap().Add("t", "#account").Add("op", FrameOperation).EncodeToBytes(cborOpts);

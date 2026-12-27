@@ -49,6 +49,9 @@ public static class ImportRepoEndpoints
         if (!did.StartsWith("did:"))
             throw new XRPCError(new InvalidRequestErrorDetail("Invalid DID format"));
 
+        if (did != context.GetAuthOutput().AccessCredentials.Did)
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("Forbidden", "A repo can only be imported by its own account"));
+
         if (!actorRepositoryProvider.Exists(did))
             throw new XRPCError(new InvalidRequestErrorDetail("Repo not found for DID"));
 
@@ -138,6 +141,7 @@ public static class ImportRepoEndpoints
         }
 
         // 5. Forward-only delta check
+        using var repoLock = await actorRepositoryProvider.LockRepoAsync(did);
         await using var actorStore = actorRepositoryProvider.Open(did);
         var currentRoot = await actorStore.TransactDbAsync(async db =>
         {

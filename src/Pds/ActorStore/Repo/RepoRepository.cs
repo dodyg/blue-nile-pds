@@ -74,19 +74,18 @@ public class RepoRepository
 
     public async Task<CommitData> ProcessWritesAsync(IPreparedWrite[] writes, Cid? swapCommitCid)
     {
-        var commit = await FormatCommitAsync(writes, swapCommitCid);
-
-        // T-11: validate blob constraints before applying
-        await ValidateBlobConstraintsAsync(writes);
-
-        await InTransactionAsync(async () =>
+        return await InTransactionAsync(async () =>
         {
+            var commit = await FormatCommitAsync(writes, swapCommitCid);
+
+            // T-11: validate blob constraints before applying
+            await ValidateBlobConstraintsAsync(writes);
+
             await Storage.ApplyCommitAsync(commit);
             await IndexWritesAsync(writes, commit.Rev);
             await Blob.ProcessWriteBlobsAsync(commit.Rev, writes);
-            return true;
+            return commit;
         });
-        return commit;
     }
 
     private async Task<T> InTransactionAsync<T>(Func<Task<T>> fn)

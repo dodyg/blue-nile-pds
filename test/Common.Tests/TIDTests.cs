@@ -91,4 +91,13 @@ public class TIDTests
         var tid2 = TID.Next();
         await Assert.That(tid2).IsNotEqualTo(tid1);
     }
+
+    [Test]
+    public async Task ConcurrentTidsAreUniqueAsync()
+    {
+        var tids = new string[20_000];
+        Parallel.For(0, tids.Length, index => tids[index] = TID.NextStr());
+
+        await Assert.That(tids.Distinct().Count()).IsEqualTo(tids.Length);
+    }
 }

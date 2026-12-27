@@ -258,6 +258,8 @@ public static class ApplyWritesEndpoints
         Cid? swapCommitCid = swapCommit != null ? Cid.FromString(swapCommit) : null;
         var writeArr = writes.ToArray();
         await using var db = actorRepositoryProvider.Open(did);
+        using var repoLock = await actorRepositoryProvider.LockRepoAsync(did, context.RequestAborted);
+
         CommitData commit;
         try
         {

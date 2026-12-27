@@ -191,6 +191,7 @@ public class RepoResyncService
                 throw new XRPCError(new InvalidRequestErrorDetail($"Repo not found for DID {did}"));
             }
 
+            using var repoLock = await provider.LockRepoAsync(did);
             await using var actorStore = provider.Open(did);
 
             var (oldRootCid, _) = await actorStore.Repo.Storage.GetRootDetailedAsync();

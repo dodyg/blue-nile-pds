@@ -16,6 +16,7 @@ public class ActorRepositoryProvider
     private readonly BlobStoreFactory _blobStoreFactory;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ConcurrentDictionary<string, byte> _migratedStores = new();
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _repoLocks = new();
 
     public ActorRepositoryProvider(ActorStoreConfig config, BlobStoreFactory blobStoreFactory, ILoggerFactory loggerFactory)
     {
@@ -36,6 +37,24 @@ public class ActorRepositoryProvider
         // normalize path
 
         return (directory, dbLocation, keyLocation);
+    }
+
+    /// <summary>
+    ///     Hold this from reading the public repo's root until its new commit is sequenced, so commits build on each other
+    ///     and reach the firehose in order. It is not reentrant.
+    /// </summary>
+    public async Task<IDisposable> LockRepoAsync(string did, CancellationToken cancellationToken = default)
+    {
+        var gate = _repoLocks.GetOrAdd(did, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        return new RepoLock(gate);
+    }
+
+    private sealed class RepoLock(SemaphoreSlim gate) : IDisposable
+    {
+        private SemaphoreSlim? _gate = gate;
+
+        public void Dispose() => Interlocked.Exchange(ref _gate, null)?.Release();
     }
 
     public bool Exists(string did)
