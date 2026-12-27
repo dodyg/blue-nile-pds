@@ -21,6 +21,23 @@ public sealed class PublicMetadataClient(HttpClient client)
         SendAsync(HttpMethod.Post, uri, JsonContent.Create(body, options: BlueNilePds.Core.CommonWeb.Spaces.SpaceWireJson.Options),
             limit, cancellationToken, serviceToken);
 
+    /// <summary>Posts a form with a DPoP proof. Unlike the others, it also returns refusals, because those carry the nonce to use.</summary>
+    public async Task<(bool Accepted, byte[] Body, string? Nonce)> PostFormAsync(Uri uri, IEnumerable<KeyValuePair<string, string>> form, string proof, CancellationToken ct)
+    {
+        if (!IsPublicHttps(uri))
+            throw new HttpRequestException("Expected a public HTTPS endpoint.");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, uri) { Content = new FormUrlEncodedContent(form) };
+        request.Headers.Add("DPoP", proof);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        string? nonce = null;
+        if (response.Headers.TryGetValues("DPoP-Nonce", out var values))
+            nonce = values.FirstOrDefault();
+        return (response.IsSuccessStatusCode, await ReadAsync(response, 64 * 1024, timeout.Token), nonce);
+    }
+
     private async Task<byte[]> SendAsync(HttpMethod method, Uri uri, HttpContent? content, int limit,
         CancellationToken cancellationToken, string? serviceToken)
     {
@@ -35,18 +52,23 @@ public sealed class PublicMetadataClient(HttpClient client)
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         if (method == HttpMethod.Get ? response.StatusCode != HttpStatusCode.OK : !response.IsSuccessStatusCode)
             throw new HttpRequestException("The public HTTPS service refused the request.", null, response.StatusCode);
+        return await ReadAsync(response, limit, timeout.Token);
+    }
+
+    private static async Task<byte[]> ReadAsync(HttpResponseMessage response, int limit, CancellationToken cancellationToken)
+    {
         if (response.Content.Headers.ContentLength > limit)
             throw new HttpRequestException("The public HTTPS response exceeded its size limit.");
 
-        await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var bytes = new MemoryStream();
         var buffer = new byte[8192];
         int read;
-        while ((read = await stream.ReadAsync(buffer, timeout.Token)) != 0)
+        while ((read = await stream.ReadAsync(buffer, cancellationToken)) != 0)
         {
             if (bytes.Length + read > limit)
                 throw new HttpRequestException("Public metadata exceeded the response limit.");
-            await bytes.WriteAsync(buffer.AsMemory(0, read), timeout.Token);
+            await bytes.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
         }
         return bytes.ToArray();
     }

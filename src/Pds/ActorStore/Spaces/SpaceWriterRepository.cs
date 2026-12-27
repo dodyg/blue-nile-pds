@@ -40,13 +40,44 @@ public sealed partial class SpaceWriterRepository
         ApplyUserWritesAsync(reference, writes, requireHostedSpace: false, null, cancellationToken);
 
     public async Task<DefsCommit> ApplyUserWritesAsync(SpaceReference reference, IReadOnlyList<SpaceWrite> writes,
-        bool requireHostedSpace, Action<SpaceWrite>? authorize, CancellationToken cancellationToken)
+        bool requireHostedSpace, Action<SpaceWrite>? authorize, CancellationToken cancellationToken, string? groupMember = null)
     {
         if (writes.Count == 0)
             throw new XRPCError(new InvalidRequestErrorDetail("Expected one or more space writes."));
         foreach (var write in writes)
             AssertUserCollection(write.Uri.Collection);
 
+        return await TransactAsync(async () =>
+        {
+            if (requireHostedSpace)
+                await AssertHostedSpaceAsync(reference, cancellationToken);
+            if (groupMember is not null)
+            {
+                var member = await RequireGroupMemberAsync(groupMember, cancellationToken);
+                await CheckMemberWritesAsync(member, writes, cancellationToken);
+                authorize = RequireMember(member, authorize);
+            }
+            if (reference.Authority == _did)
+                return await ApplyGroupWritesAsync(reference, writes, authorize, cancellationToken, groupMember);
+            return await ApplyWithinTransactionAsync(reference, writes, cancellationToken, authorize);
+        }, cancellationToken);
+    }
+
+    private static Action<SpaceWrite> RequireMember(GroupMember member, Action<SpaceWrite>? authorize) => write =>
+    {
+        authorize?.Invoke(write);
+        var action = write.Action switch
+        {
+            SpaceWriteAction.Create => SpaceAction.Create,
+            SpaceWriteAction.Update => SpaceAction.Update,
+            _ => SpaceAction.Delete
+        };
+        if (!member.MayWrite(write.Uri.Space, action, write.Uri.Collection))
+            throw GroupMember.Refuse("Forbidden", $"Your roles don't let you {action.ToString().ToLowerInvariant()} {write.Uri.Collection} here as the group.");
+    };
+
+    private async Task<T> TransactAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken)
+    {
         if (_db.ChangeTracker.HasChanges())
             throw new InvalidOperationException("Space writes require a clean actor context.");
 
@@ -54,11 +85,9 @@ public sealed partial class SpaceWriterRepository
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            if (requireHostedSpace)
-                await AssertHostedSpaceAsync(reference, cancellationToken);
-            var commit = await ApplyWithinTransactionAsync(reference, writes, cancellationToken, authorize);
+            var result = await work();
             await transaction.CommitAsync(cancellationToken);
-            return commit;
+            return result;
         }
         catch
         {

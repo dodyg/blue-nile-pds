@@ -214,6 +214,19 @@ public static class ApplyWritesEndpoints
         if (writeOps == null || writeOps.Count > 200)
             throw new XRPCError(new InvalidRequestErrorDetail("Invalid writes."));
 
+        var auth = context.GetAuthOutput().AccessCredentials;
+        foreach (var write in writeOps)
+        {
+            var (collection, action) = write switch
+            {
+                ApplyWritesCreate create => (create.Collection, "create"),
+                ApplyWritesUpdate update => (update.Collection, "update"),
+                ApplyWritesDelete delete => (delete.Collection, "delete"),
+                _ => throw new XRPCError(new InvalidRequestErrorDetail("Action not supported."))
+            };
+            OAuthAccess.RequireRepo(auth, collection ?? "", action);
+        }
+
         var writes = new List<IPreparedWrite>();
         foreach (var write in writeOps)
         {
@@ -257,8 +270,22 @@ public static class ApplyWritesEndpoints
 
         Cid? swapCommitCid = swapCommit != null ? Cid.FromString(swapCommit) : null;
         var writeArr = writes.ToArray();
-        await using var db = actorRepositoryProvider.Open(did);
         using var repoLock = await actorRepositoryProvider.LockRepoAsync(did, context.RequestAborted);
+        await using var db = actorRepositoryProvider.Open(did);
+        if (auth.Member is { } approver)
+        {
+            // Their roles may have changed while this write waited its turn.
+            var member = await db.Spaces.RequireGroupMemberAsync(approver.Did, context.RequestAborted);
+            foreach (var write in writeOps)
+            {
+                switch (write)
+                {
+                    case ApplyWritesCreate create: OAuthAccess.RequireRepo(member, create.Collection ?? "", "create"); break;
+                    case ApplyWritesUpdate update: OAuthAccess.RequireRepo(member, update.Collection ?? "", "update"); break;
+                    case ApplyWritesDelete delete: OAuthAccess.RequireRepo(member, delete.Collection ?? "", "delete"); break;
+                }
+            }
+        }
 
         CommitData commit;
         try

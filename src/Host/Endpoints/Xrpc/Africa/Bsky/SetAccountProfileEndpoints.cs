@@ -40,6 +40,7 @@ public static class SetAccountProfileEndpoints
 
         var uri = ATUri.Create(did, Collection, RecordKey);
 
+        using var repoLock = await actorRepositoryProvider.LockRepoAsync(did);
         await using var actorStore = actorRepositoryProvider.Open(did);
         var current = await actorStore.Record.GetRecordAsync(uri, null, true);
 

@@ -8,7 +8,7 @@ using static BlueNilePds.Pds.ActorStore.Spaces.AuthorityPolicy;
 
 namespace BlueNilePds.Pds.ActorStore.Spaces;
 
-public sealed record SpaceAuthorityView(AuthorityPolicy Policy, string? Rev, bool? MemberRead, bool? MemberWrite);
+public sealed record SpaceAuthorityView(AuthorityPolicy Policy, string? Rev, bool? MemberRead, bool? MemberWrite, bool TakenDown = false);
 public sealed record SpaceListing(string Space,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RepoRev,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? Data,
@@ -17,33 +17,46 @@ public sealed record SpaceMemberChange(string Did, bool? Read, bool? Write);
 
 public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did, SpaceWriterRepository repo)
 {
-    public Task CreateAsync(SpaceReference reference, AuthorityPolicy policy, CancellationToken ct) =>
+    public Task CreateAsync(SpaceReference reference, AuthorityPolicy policy, CancellationToken ct, string? groupMember = null) =>
         MutateAsync(reference, async (space, token) =>
         {
+            if (await RequireAsync(reference, groupMember, SpaceManagement.Create, token) is { } member)
+                member.CheckPolicy(reference, null, policy);
             if (await db.SpaceAuthorities.FindAsync([space], token) is not null)
                 throw Error("SpaceAlreadyExists", "A space already exists at this reference.");
 
             var row = new SpaceAuthority { Space = space, PolicyJson = policy.Value.GetRawText() };
             db.SpaceAuthorities.Add(row);
             await PublishAsync(reference, row, policy, token);
+            await SyncGroupIndexAsync(token);
         }, ct);
 
-    public Task UpdateAsync(SpaceReference reference, AuthorityPolicy policy, CancellationToken ct) =>
+    public Task UpdateAsync(SpaceReference reference, AuthorityPolicy policy, CancellationToken ct, string? groupMember = null) =>
         MutateAsync(reference, async (space, token) =>
         {
             var row = await FindActiveAsync(space, token);
             var prior = Parse(JsonSerializer.Deserialize<JsonElement>(row.PolicyJson));
+            if (await RequireAsync(reference, groupMember, SpaceManagement.Update, token) is { } member)
+                member.CheckPolicy(reference, prior, policy);
+            if (prior.Type == Group && policy.Type != Group && SpaceWriterRepository.HoldsGroup(reference))
+                throw Error("InvalidRequest", "A group's meta and members spaces must keep a group policy.");
             if (prior.Type != policy.Type)
                 await db.SpaceMembers.Where(member => member.Space == space).ExecuteDeleteAsync(token);
 
             row.PolicyJson = policy.Value.GetRawText();
             await PublishAsync(reference, row, policy, token);
+            await SyncGroupIndexAsync(token);
+            if (policy.Type == Group)
+                await RemoveUnauthorizedWritersAsync(space, null, token);
         }, ct);
 
-    public Task DeleteAsync(SpaceReference reference, CancellationToken ct) =>
+    public Task DeleteAsync(SpaceReference reference, CancellationToken ct, string? groupMember = null) =>
         MutateAsync(reference, async (space, token) =>
         {
+            await RequireAsync(reference, groupMember, SpaceManagement.Delete, token);
             var row = await FindActiveAsync(space, token);
+            if (SpaceWriterRepository.HoldsGroup(reference) && await repo.IsGroupSpaceAsync(reference, token))
+                throw Error("InvalidRequest", "A group's meta and members spaces cannot be deleted.");
             row.Deleted = true;
             row.Rev = TID.NextStr(row.Rev);
             await QueueUpdateAsync(row, SpaceUpdate.Deleted(), token);
@@ -54,18 +67,21 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
             await db.SpaceRepos.Where(item => item.Space == space).ExecuteDeleteAsync(token);
             await db.SpaceRepoOps.Where(op => op.Space == space).ExecuteDeleteAsync(token);
             await db.SpaceWriterNotifications.Where(message => message.Space == space).ExecuteDeleteAsync(token);
+            await SyncGroupIndexAsync(token);
         }, ct);
 
-    public Task RemoveWriterAsync(SpaceReference reference, string writerDid, CancellationToken ct) =>
+    public Task RemoveWriterAsync(SpaceReference reference, string writerDid, CancellationToken ct, string? groupMember = null) =>
         MutateAsync(reference, async (space, token) =>
         {
+            await RequireAsync(reference, groupMember, SpaceManagement.Update, token);
             var row = await FindActiveAsync(space, token);
             await RemoveTrackedWriterAsync(row, writerDid, token);
         }, ct);
 
-    public Task UpdateMembersAsync(SpaceReference reference, IReadOnlyList<SpaceMemberChange> changes, CancellationToken ct) =>
+    public Task UpdateMembersAsync(SpaceReference reference, IReadOnlyList<SpaceMemberChange> changes, CancellationToken ct, string? groupMember = null) =>
         MutateAsync(reference, async (space, token) =>
         {
+            await RequireAsync(reference, groupMember, SpaceManagement.Update, token);
             var row = await FindActiveAsync(space, token);
             var policy = AsMemberPolicy(row);
             foreach (var change in changes.GroupBy(change => change.Did).Select(group => group.Last()))
@@ -118,7 +134,12 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
             throw Error("SpaceNotFound", "The space was not found.");
 
         var policy = Parse(JsonSerializer.Deserialize<JsonElement>(state.PolicyJson));
-        return new(policy, state.Rev, state.Read, state.Write);
+        if (policy.Type == Group && memberDid is not null)
+        {
+            var (read, write) = GroupAccess(policy, await repo.GetGroupRolesAsync(memberDid, ct));
+            return new(policy, state.Rev, read, write, await repo.IsTakenDownAsync(memberDid, reference, ct));
+        }
+        return new(policy, state.Rev, state.Read, state.Write, memberDid is not null && await repo.IsTakenDownAsync(memberDid, reference, ct));
     }
 
     public async Task<List<SpaceMember>> ListMembersAsync(SpaceReference reference, string? cursor, int limit, CancellationToken ct)
@@ -161,6 +182,17 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
             .Take(limit).ToListAsync(ct);
         return page.Select(row => new SpaceListing(row.Space, row.RepoRev,
             row.HashState is null ? null : new SpaceSetHash(row.HashState).GetDigest(), row.SpaceRev)).ToList();
+    }
+
+    private async Task<GroupMember?> RequireAsync(SpaceReference reference, string? groupMember, SpaceManagement operation, CancellationToken ct)
+    {
+        if (groupMember is null)
+            return null;
+
+        var member = await repo.RequireGroupMemberAsync(groupMember, ct);
+        if (!member.MayManage(reference, operation))
+            throw GroupMember.Refuse("Forbidden", $"Your roles don't let you {operation.ToString().ToLowerInvariant()} this space.");
+        return member;
     }
 
     private async Task MutateAsync(SpaceReference reference, Func<string, CancellationToken, Task> mutate, CancellationToken ct)

@@ -95,6 +95,100 @@ namespace BlueNilePds.Pds.ActorStore.Migrations
                     b.ToTable("blob");
                 });
 
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.GroupJoinRequest", b =>
+                {
+                    b.Property<string>("Did")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Message")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Did");
+
+                    b.ToTable("group_join_request");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.GroupModEvent", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Account")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Cid")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Json")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Account");
+
+                    b.HasIndex("CreatedBy");
+
+                    b.HasIndex("Subject");
+
+                    b.ToTable("group_mod_event");
+                });
+
+            modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.GroupModSubject", b =>
+                {
+                    b.Property<string>("Subject")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Cid")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ReportCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Tags")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedAt")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Subject");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.ToTable("group_mod_subject");
+                });
+
             modelBuilder.Entity("BlueNilePds.Pds.ActorStore.Db.Record", b =>
                 {
                     b.Property<string>("Uri")

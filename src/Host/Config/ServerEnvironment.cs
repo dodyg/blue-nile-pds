@@ -194,6 +194,7 @@ public class ServerEnvironment
     // Spaces
     public bool PDS_SPACES_ENABLED { get; set; }
     public bool PDS_ACCEPTING_SPACE_IMPORTS { get; set; }
+    public bool PDS_GROUPS_ENABLED { get; set; }
 
     // Repo Import
     public bool PDS_ACCEPTING_REPO_IMPORTS { get; set; } = true;

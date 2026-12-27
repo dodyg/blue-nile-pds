@@ -26,12 +26,20 @@ public static class GetSessionEndpoints
 
         var (active, status) = AccountStore.FormatAccountStatus(account);
 
+        var email = account.Email;
+        bool? emailConfirmed = account.EmailConfirmedAt != null;
+        if (auth.AccessCredentials.Permissions?.AllowsAccount("email", false) == false)
+        {
+            email = null;
+            emailConfirmed = null;
+        }
+
         return Results.Ok(new
         {
             did,
             handle = account.Handle,
-            email = account.Email,
-            emailConfirmed = account.EmailConfirmedAt != null,
+            email,
+            emailConfirmed,
             active,
             status = status.ToString().ToLowerInvariant()
         });

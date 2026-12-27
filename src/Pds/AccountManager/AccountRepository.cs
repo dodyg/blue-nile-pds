@@ -226,6 +226,7 @@ public class AccountRepository
     public async Task UpdatePasswordAsync(string did, string password)
     {
         await _accountStore.UpdatePasswordAsync(did, password);
+        await _accountStore.EndOAuthSessionsAsync(did);
     }
 
     public async Task UpdateTakedownRefAsync(string did, string? takedownRef)

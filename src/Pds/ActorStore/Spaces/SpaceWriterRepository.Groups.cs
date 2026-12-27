@@ -1,0 +1,183 @@
+using System.Text.Json;
+using BlueNilePds.Core.Common;
+using BlueNilePds.Core.CommonWeb.Spaces;
+using ComAtproto.Space;
+using Microsoft.EntityFrameworkCore;
+using static BlueNilePds.Pds.ActorStore.Spaces.AuthorityPolicy;
+
+namespace BlueNilePds.Pds.ActorStore.Spaces;
+
+public sealed partial class SpaceWriterRepository
+{
+    /// <summary>Runs in the write's transaction. The argument holds the changed members' keys, or null when any member may be affected.</summary>
+    internal Func<IReadOnlyCollection<string>?, CancellationToken, Task>? GroupAccessChanged { get; set; }
+
+    private string MembersSpace => $"at:space/{_did}/{GroupRecords.MembersSpace}/self";
+
+    /// <summary>The roles a member holds in this account's group. A role without a role record grants nothing.</summary>
+    internal async Task<IReadOnlySet<string>> GetGroupRolesAsync(string memberDid, CancellationToken ct)
+    {
+        var space = MembersSpace;
+        var key = GroupRecords.MemberKey(memberDid);
+        var membership = await _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space &&
+            row.Collection == GroupRecords.Membership && row.Rkey == key).Select(row => row.Content).SingleOrDefaultAsync(ct);
+        if (membership is null)
+            return new HashSet<string>();
+
+        var held = GroupRecords.StoredRoles(membership, "roles").ToHashSet(StringComparer.Ordinal);
+        return await _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space && row.Collection == GroupRecords.Role &&
+            held.Contains(row.Rkey)).Select(row => row.Rkey).ToHashSetAsync(ct);
+    }
+
+    public Task<bool> IsGroupAsync(CancellationToken ct) => IsGroupSpaceAsync(Reference(MembersSpace), ct);
+
+    /// <summary>Null when the account isn't a member, or this isn't a group.</summary>
+    public async Task<GroupMember?> GetGroupMemberAsync(string memberDid, CancellationToken ct)
+    {
+        if (!await IsGroupAsync(ct) || await MembershipAsync(memberDid, ct) is null)
+            return null;
+
+        var space = MembersSpace;
+        var roles = await GetGroupRolesAsync(memberDid, ct);
+        var records = await _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space && row.Collection == GroupRecords.Role && roles.Contains(row.Rkey))
+            .Select(row => row.Content).ToListAsync(ct);
+        var policies = await _db.SpaceAuthorities.AsNoTracking().Where(row => !row.Deleted).ToDictionaryAsync(row => row.Space,
+            row => Parse(JsonSerializer.Deserialize<JsonElement>(row.PolicyJson)), ct);
+        return new GroupMember(_did, memberDid, roles, records.SelectMany(record => GroupRecords.StoredRoles(record, "canAssign")),
+            records.SelectMany(record => GroupRecords.StoredRoles(record, "permissions")), policies);
+    }
+
+    public async Task<GroupMember> RequireGroupMemberAsync(string memberDid, CancellationToken ct) =>
+        await GetGroupMemberAsync(memberDid, ct) ?? throw GroupMember.Refuse("Forbidden", "You are no longer a member of this group.");
+
+    // Measured against the roles from before the write, so a batch can't first give its author more.
+    private async Task CheckMemberWritesAsync(GroupMember member, IReadOnlyList<SpaceWrite> writes, CancellationToken ct)
+    {
+        var space = MembersSpace;
+        foreach (var write in writes.Where(write => write.Uri.Space.ToString() == space && write.Uri.Collection is GroupRecords.Role or GroupRecords.Membership))
+        {
+            var (collection, key) = (write.Uri.Collection, write.Uri.Key);
+            var content = await _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space && row.Collection == collection && row.Rkey == key)
+                .Select(row => row.Content).SingleOrDefaultAsync(ct);
+            JsonElement? before = null;
+            if (content is not null)
+                before = DagCborJson.ToJsonElement(SpaceStar.ReadMap(content));
+            JsonElement? after = null;
+            if (write.Action != SpaceWriteAction.Delete)
+                after = write.Value;
+
+            if (collection == GroupRecords.Role)
+                member.CheckRole(key, before, after);
+            else
+                member.CheckMembership(GroupMember.Strings(before, "roles"), GroupMember.Strings(after, "roles"));
+        }
+    }
+
+    internal async Task<bool> IsGroupSpaceAsync(SpaceReference reference, CancellationToken ct)
+    {
+        if (reference.Authority != _did)
+            return false;
+
+        var space = reference.ToString();
+        var policy = await _db.SpaceAuthorities.AsNoTracking().Where(row => row.Space == space && !row.Deleted)
+            .Select(row => row.PolicyJson).SingleOrDefaultAsync(ct);
+        return policy is not null && Parse(JsonSerializer.Deserialize<JsonElement>(policy)).Type == Group;
+    }
+
+    internal static bool HoldsGroup(SpaceReference reference) =>
+        reference.SpaceType is GroupRecords.MetaSpace or GroupRecords.MembersSpace && reference.Key == "self";
+
+    private async Task<DefsCommit> ApplyGroupWritesAsync(SpaceReference reference, IReadOnlyList<SpaceWrite> writes,
+        Action<SpaceWrite>? authorize, CancellationToken ct, string? by = null, bool leaving = false)
+    {
+        var labels = await LabelsAsync(reference.ToString(), writes, ct);
+        var moderated = writes.Any(write => write.Uri.Collection == GroupRecords.Label) && await IsGroupAsync(ct);
+        if (moderated)
+        {
+            foreach (var write in writes)
+            {
+                if (write.Uri.Collection == GroupRecords.Label && write.Action != SpaceWriteAction.Delete && write.Value is { ValueKind: JsonValueKind.Object } value)
+                    ValidateLabel(reference, value);
+            }
+        }
+
+        var commit = await ApplyGovernedWritesAsync(reference, writes, authorize, by ?? _did, leaving, ct);
+        if (moderated)
+        {
+            var affected = await TrackLabelsAsync(writes, labels, await LabelsAsync(reference.ToString(), writes, ct), by ?? _did, ct);
+            if (affected.Count > 0 && GroupAccessChanged is { } changed)
+                await changed(affected, ct);
+        }
+        return commit;
+    }
+
+    private async Task<DefsCommit> ApplyGovernedWritesAsync(SpaceReference reference, IReadOnlyList<SpaceWrite> writes, Action<SpaceWrite>? authorize, string by, bool leaving,
+        CancellationToken ct)
+    {
+        var governed = await IsGroupSpaceAsync(reference, ct);
+        if (governed)
+        {
+            foreach (var write in writes)
+            {
+                if (write.Uri.Collection == GroupRecords.Index)
+                    throw Error("InvalidRequest", "Only the group host can change the space index.");
+                if (write.Action != SpaceWriteAction.Delete && write.Value is { ValueKind: JsonValueKind.Object } value)
+                    GroupRecords.Validate(write.Uri.Collection, write.Uri.Key, value);
+            }
+        }
+
+        var roles = writes.Any(write => write.Uri.Collection == GroupRecords.Role);
+        var members = writes.Where(write => write.Uri.Collection == GroupRecords.Membership).Select(write => write.Uri.Key).ToHashSet();
+        if (reference.ToString() != MembersSpace || !roles && members.Count == 0)
+            return await ApplyWithinTransactionAsync(reference, writes, ct, authorize);
+
+        var hadAdmin = governed && await HasGroupAdminAsync(ct);
+        var commit = await ApplyWithinTransactionAsync(reference, writes, ct, authorize);
+        if (hadAdmin && !await HasGroupAdminAsync(ct))
+            throw Error("LastAdmin", "The group must keep at least one member who can assign every role.");
+
+        if (governed)
+        {
+            foreach (var write in writes.Where(write => write.Uri.Collection == GroupRecords.Membership))
+            {
+                var member = GroupRecords.MemberDid(write.Uri.Key);
+                if (write.Action != SpaceWriteAction.Delete)
+                    await SettleJoinAsync(member, ct);
+                else if (!leaving)
+                    await AddEventAsync(member, null, member, by, Ejection, new { }, DateTimeOffset.UtcNow, ct);
+            }
+        }
+
+        if (GroupAccessChanged is { } changed)
+        {
+            IReadOnlyCollection<string>? affected = members;
+            if (roles)
+                affected = null;
+            await changed(affected, ct);
+        }
+        return commit;
+    }
+
+    private async Task<bool> HasGroupAdminAsync(CancellationToken ct)
+    {
+        var space = MembersSpace;
+        var records = _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space);
+        var admins = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var role in await records.Where(row => row.Collection == GroupRecords.Role)
+            .Select(row => new { row.Rkey, row.Content }).ToListAsync(ct))
+        {
+            if (GroupRecords.StoredRoles(role.Content, "canAssign").Contains("*"))
+                admins.Add(role.Rkey);
+        }
+        if (admins.Count == 0)
+            return false;
+
+        await foreach (var content in records.Where(row => row.Collection == GroupRecords.Membership)
+            .Select(row => row.Content).AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (GroupRecords.StoredRoles(content, "roles").Any(admins.Contains))
+                return true;
+        }
+        return false;
+    }
+}

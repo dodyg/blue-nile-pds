@@ -74,36 +74,22 @@ public class SpaceIdentityEndpointTests
     [Test]
     public async Task SpacesScopeRequiresExplicitInteractiveApproval()
     {
-        using var client = Factory.CreateClient();
-        var account = await CreateAccountAsync(client);
-        const string route = "/oauth/authorize?client_id=spaces-test&redirect_uri=http%3A%2F%2Flocalhost%2Fcb&code_challenge=test&response_type=code&scope=";
-        using var invalid = await client.GetAsync(route + Uri.EscapeDataString("atproto space:*?action=any"));
-        await Assert.That((await AuthTestHelper.ReadJsonAsync(invalid)).GetProperty("error").GetString()).IsEqualTo("invalid_scope");
-
         const string scope = "atproto space:com.example.forum?action=read_self";
-        using var silent = await client.GetAsync(route + Uri.EscapeDataString(scope) + "&prompt=none");
-        await Assert.That((await AuthTestHelper.ReadJsonAsync(silent)).GetProperty("error").GetString()).IsEqualTo("consent_required");
+        var id = "http://localhost?scope=" + Uri.EscapeDataString(scope + " space:*?action=any");
+        using var client = Factory.CreateClient(new() { AllowAutoRedirect = false });
+        var account = await CreateAccountAsync(client);
+        using var app = new OAuthTestClient(client, id, "http://127.0.0.1/");
+        var (_, invalid) = await app.PushAsync("atproto space:*?action=any");
+        await Assert.That(invalid.GetProperty("error").GetString()).IsEqualTo("invalid_scope");
 
-        using var authorize = await client.GetAsync(route + Uri.EscapeDataString(scope));
-        authorize.EnsureSuccessStatusCode();
-        var session = await AuthTestHelper.ReadJsonAsync(authorize);
-        var id = session.GetProperty("authorization_id").GetString()!;
-        await Assert.That(session.GetProperty("scope").GetString()).IsEqualTo(scope);
+        var uri = (await app.PushAsync(scope)).Body.GetProperty("request_uri").GetString()!;
+        using var page = await app.OpenAsync(uri);
+        await Assert.That(await page.Content.ReadAsStringAsync()).Contains("Read your own part of private spaces of type com.example.forum your account owns");
+        using var denied = await app.DecideAsync(uri, account.Handle, account.Password!, "deny");
+        await Assert.That(denied.Headers.Location!.Query).Contains("error=access_denied");
 
-        using var denied = await ConsentAsync(false);
-        await Assert.That((await AuthTestHelper.ReadJsonAsync(denied)).GetProperty("error").GetString()).IsEqualTo("consent_required");
-        using var approved = await ConsentAsync(true);
-        approved.EnsureSuccessStatusCode();
-        var redirect = await AuthTestHelper.ReadJsonAsync(approved);
-        await Assert.That(redirect.GetProperty("redirect").GetString()).Contains("code=");
-
-        async Task<HttpResponseMessage> ConsentAsync(bool approve)
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Post, "/oauth/authorize/consent");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessJwt);
-            request.Content = JsonContent.Create(new { authorizationId = id, approveSpacePermissions = approve });
-            return await client.SendAsync(request);
-        }
+        app.Verifier = OAuthTestClient.NewId();
+        await Assert.That(await app.CodeAsync(account, scope)).IsNotEmpty();
     }
 
     private static Task<AccountInfo> CreateAccountAsync(HttpClient client)

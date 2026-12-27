@@ -47,6 +47,49 @@ public sealed class SpaceRegistration
     public Guid Version { get; set; }
 }
 
+[Table("group_join_request")]
+[PrimaryKey(nameof(Did))]
+public sealed class GroupJoinRequest
+{
+    public required string Did { get; init; }
+    public required string CreatedAt { get; init; }
+    public string? Message { get; init; }
+}
+
+/// <summary>An account or record in a group's moderation queue. Kept outside the group's repo, so only its moderators see it.</summary>
+[Table("group_mod_subject")]
+[PrimaryKey(nameof(Subject))]
+[Index(nameof(CreatedAt))]
+public sealed class GroupModSubject
+{
+    public required string Subject { get; init; }
+    public string? Cid { get; set; }
+    public required string Status { get; set; }
+    public required string CreatedAt { get; init; }
+    public required string UpdatedAt { get; set; }
+    public int ReportCount { get; set; }
+    /// <summary>Separated and enclosed by spaces.</summary>
+    public string Tags { get; set; } = " ";
+}
+
+[Table("group_mod_event")]
+[PrimaryKey(nameof(Id))]
+[Index(nameof(Subject))]
+[Index(nameof(Account))]
+[Index(nameof(CreatedBy))]
+public sealed class GroupModEvent
+{
+    public required string Id { get; init; }
+    public required string Subject { get; init; }
+    public string? Cid { get; init; }
+    /// <summary>Whose account or record it is about.</summary>
+    public required string Account { get; init; }
+    public required string CreatedAt { get; init; }
+    public required string CreatedBy { get; init; }
+    public required string Type { get; init; }
+    public required string Json { get; init; }
+}
+
 [Table("space_sync_delivery")]
 [PrimaryKey(nameof(Space), nameof(Rev), nameof(Endpoint), nameof(Token))]
 [Index(nameof(NextAttempt))]

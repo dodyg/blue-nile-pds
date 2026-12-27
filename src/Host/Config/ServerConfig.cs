@@ -429,8 +429,13 @@ public record ServerConfig
             services.AddSingleton<IMailer, StubMailer>();
         }
 
-        // OAuth session store
-        services.AddSingleton<OAuthSessionStore>();
+        // OAuth
+        services.AddSingleton<DpopVerifier>();
+        services.AddScoped<OAuthStore>();
+        services.AddScoped<OAuthClients>();
+        services.AddSingleton<PendingSignIns>();
+        services.AddScoped<PersonalSignIn>();
+        services.AddScoped<GroupSignIn>();
 
         // Scratch cache
         if (!string.IsNullOrWhiteSpace(config._env.PDS_REDIS_URL))
@@ -455,6 +460,7 @@ public record ServerConfig
         services.AddScoped<SpaceAuthorizationService>();
         services.AddScoped<SpaceSyncAccess>();
         services.AddScoped<SpaceFederationProof>();
+        services.AddScoped<Endpoints.Xrpc.Org.Atgrp.GroupCaller>();
         services.AddScoped<SpaceFederationService>();
         services.AddScoped<SpaceFederationTransport>();
         if (config._env.PDS_SPACES_ENABLED)

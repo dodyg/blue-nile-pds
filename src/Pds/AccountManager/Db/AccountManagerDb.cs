@@ -90,6 +90,9 @@ public class AccountManagerDb : DbContext
         modelBuilder.Entity<AuthorizationRequest>().HasKey(ar => ar.Id);
         modelBuilder.Entity<AuthorizedClient>().HasKey(ac => ac.Id);
         modelBuilder.Entity<Token>().HasKey(t => t.Id);
+        modelBuilder.Entity<Token>().HasIndex(t => t.TokenHash).IsUnique();
+        modelBuilder.Entity<Token>().HasIndex(t => t.Did);
+        modelBuilder.Entity<AuthorizationRequest>().HasIndex(ar => ar.CodeHash);
         modelBuilder.Entity<UsedRefreshToken>().HasKey(urt => urt.Id);
         modelBuilder.Entity<Lexicon>().HasKey(l => l.Nsid);
     }

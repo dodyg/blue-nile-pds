@@ -56,6 +56,9 @@ public static class BlobEndpoints
         var key = await actorRepo.Repo.Blob.BlobStore.PutTempAsync(fileStream, cancellationToken);
         var blobMetaData = await actorRepo.Repo.Blob.GenerateTempBlobMetadataAsync(key, userSuppliedContentType);
 
+        // The type stored may be the one found in the file, not the one the request named.
+        OAuthAccess.RequireBlob(auth.AccessCredentials, blobMetaData.MimeType);
+
         if (blobMetaData.Size != userSuppliedContentLength)
             throw new XRPCError(new InvalidRequestErrorDetail("Uploaded blob size does not match Content-Length header"));
 

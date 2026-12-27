@@ -42,7 +42,7 @@ public sealed partial record SpaceReference
     public static bool IsNsid(string value) =>
         value.Length <= 317 && NsidPattern().IsMatch(value);
 
-    internal static bool IsKey(string value) =>
+    public static bool IsKey(string value) =>
         !value.EndsWith('\n') && RecordKey.IsValidRecordKey(value);
 
     [GeneratedRegex(@"\A[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\.[A-Za-z][A-Za-z0-9]{0,62}\z")]

@@ -25,6 +25,32 @@ public sealed class SpacePermission
     public string Authority { get; }
     public string Key { get; }
 
+    public bool Has(SpaceAction action) => _actions.Contains(action);
+
+    /// <summary>The collections named, or null when the space type's declaration names them.</summary>
+    public IReadOnlyCollection<string>? Collections => _collections;
+    public IReadOnlyCollection<SpaceManagement> Management => _management;
+
+    public static string Format(string spaceType, string authority, string key, IEnumerable<string> collections, IEnumerable<SpaceAction> actions,
+        IEnumerable<SpaceManagement> management)
+    {
+        var fields = new List<string>();
+        if (authority != "self")
+            fields.Add("authority=" + Uri.EscapeDataString(authority));
+        if (key != "*")
+            fields.Add("skey=" + Uri.EscapeDataString(key));
+        fields.AddRange(collections.Order(StringComparer.Ordinal).Select(collection => "collection=" + Uri.EscapeDataString(collection)));
+        fields.AddRange(actions.Order().Select(action => "action=" + action switch
+        {
+            SpaceAction.ReadSelf => "read_self", SpaceAction.Read => "read", SpaceAction.Create => "create", SpaceAction.Update => "update", _ => "delete"
+        }));
+        fields.AddRange(management.Order().Select(operation => "manage=" + operation.ToString().ToLowerInvariant()));
+        var scope = "space:" + spaceType;
+        if (fields.Count > 0)
+            scope += "?" + string.Join('&', fields);
+        return scope;
+    }
+
     public static bool IsSpaceScope(string scope) =>
         scope == "space" || scope.StartsWith("space:", StringComparison.Ordinal) ||
         scope.StartsWith("space?", StringComparison.Ordinal);
@@ -102,6 +128,8 @@ public sealed class SpacePermission
 
     public bool AllowsManagement(string accountDid, SpaceReference space, SpaceManagement operation) =>
         space.Authority == accountDid && Matches(accountDid, space) && _management.Contains(operation);
+
+    public bool AllowsPlace(string accountDid, SpaceReference space) => Matches(accountDid, space);
 
     private bool Matches(string accountDid, SpaceReference space) =>
         (SpaceType == "*" || SpaceType == space.SpaceType) &&

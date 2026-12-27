@@ -120,7 +120,7 @@ public sealed partial class SpaceAuthorityRepository
     {
         var current = await GetAsync(reference, member, ct, exposeDeleted: true);
         if (current.Policy.Value.GetRawText() != authorized.Policy.Value.GetRawText() ||
-            current.MemberRead != authorized.MemberRead || current.MemberWrite != authorized.MemberWrite)
+            current.MemberRead != authorized.MemberRead || current.MemberWrite != authorized.MemberWrite || current.TakenDown != authorized.TakenDown)
             throw new XRPCError(ResponseType.NotEnoughResources, "PolicyChanged", "The space policy changed. Retry the request.");
     }
 

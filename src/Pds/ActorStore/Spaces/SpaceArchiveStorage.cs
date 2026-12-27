@@ -58,6 +58,11 @@ public sealed partial class SpaceAuthorityRepository
             }
             if (keepOwner)
                 db.SpaceWriters.Add(priorOwner!);
+
+            await db.SaveChangesAsync(token);
+            // The roles arrive with the members repo, which may be imported after this.
+            if (archive.Policy.Type == AuthorityPolicy.Group && await HasMembershipsAsync(token))
+                await RemoveUnauthorizedWritersAsync(space, null, token);
         }, ct);
 
     public Task ImportRepoAsync(SpaceReference reference, SpaceRepoArchive archive, CancellationToken ct) =>
@@ -69,6 +74,8 @@ public sealed partial class SpaceAuthorityRepository
             var commit = await repo.ReplaceWithinTransactionAsync(reference, archive, publication, token);
             if (commit is not null)
                 await RecordWriterCoreAsync(row, did, commit.Rev, commit.Data, token);
+            if (reference == MembersReference())
+                await RemoveUnauthorizedWritersAsync(null, null, token);
         }, ct);
 }
 

@@ -34,6 +34,9 @@ public sealed partial class SpaceWriterRepository
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
         try
         {
+            if (HoldsGroup(reference) && await IsGroupSpaceAsync(reference, ct))
+                throw Error("InvalidRequest", "A group's meta and members spaces cannot be cleared.");
+
             var repo = await _db.SpaceRepos.FindAsync([space], ct);
             if (repo is null)
                 return;

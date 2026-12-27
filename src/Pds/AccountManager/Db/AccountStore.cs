@@ -200,10 +200,19 @@ public class AccountStore
     {
         await _db.RepoRoots.Where(x => x.Did == did).ExecuteDeleteAsync();
         await _db.RefreshTokens.Where(x => x.Did == did).ExecuteDeleteAsync();
+        await EndOAuthSessionsAsync(did);
         await _db.Accounts.Where(x => x.Did == did).ExecuteDeleteAsync();
         await _db.Actors.Where(x => x.Did == did).ExecuteDeleteAsync();
         _logger.LogWarning("Account data deleted from store: {Did}", did);
     }
+
+    /// <summary>Ends the sessions of an account, and those a person approved for another account.</summary>
+    public async Task EndOAuthSessionsAsync(string did)
+    {
+        await _db.Tokens.Where(x => x.Did == did || x.MemberDid == did).ExecuteDeleteAsync();
+        await _db.AuthorizationRequests.Where(x => x.Did == did || x.MemberDid == did).ExecuteDeleteAsync();
+    }
+
     public static (bool Active, AccountStore.AccountStatus Status) FormatAccountStatus(ActorAccount? account)
     {
         if (account == null)

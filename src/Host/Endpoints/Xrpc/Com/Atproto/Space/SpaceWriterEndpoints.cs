@@ -48,22 +48,23 @@ public static class SpaceWriterEndpoints
         var result = ValidateRecord(uri, input.Record, input.Validate, environment);
         var authorize = await AuthorizerAsync(auth, space, lexicons, ct);
         await using var actor = actors.Open(auth.Did);
-        await actor.Spaces.ApplyUserWritesAsync(space, [new(uri, action, input.Record)], true, authorize, ct);
+        await actor.Spaces.ApplyUserWritesAsync(space, [new(uri, action, input.Record)], true, authorize, ct, auth.Member?.Did);
         return Results.Json(result, SpaceWireJson.Options);
     }
 
-    private static async Task<IResult> DeleteAsync(DeleteInput input, HttpContext context, ActorRepositoryProvider actors,
+    private static async Task<IResult> DeleteAsync(DeleteInput input, HttpContext context, ActorRepositoryProvider actors, OAuthStore sessions,
         ILexiconDocumentResolver lexicons, CancellationToken ct)
     {
         var (auth, space) = Target(context, input.Space, input.Repo);
         var uri = ParseRecord(space, auth.Did, input.Collection, input.Rkey, SpaceWriteAction.Delete);
         var authorize = await AuthorizerAsync(auth, space, lexicons, ct);
         await using var actor = actors.Open(auth.Did);
-        await actor.Spaces.ApplyUserWritesAsync(space, [new(uri, SpaceWriteAction.Delete)], true, authorize, ct);
+        await actor.Spaces.ApplyUserWritesAsync(space, [new(uri, SpaceWriteAction.Delete)], true, authorize, ct, auth.Member?.Did);
+        await EndSessionsAsync(sessions, space, [new(uri, SpaceWriteAction.Delete)], ct);
         return Results.Json(new { });
     }
 
-    private static async Task<IResult> ApplyAsync(ApplyInput input, HttpContext context, ActorRepositoryProvider actors,
+    private static async Task<IResult> ApplyAsync(ApplyInput input, HttpContext context, ActorRepositoryProvider actors, OAuthStore sessions,
         ILexiconDocumentResolver lexicons, ServerEnvironment environment, CancellationToken ct)
     {
         var (auth, space) = Target(context, input.Space, input.Repo);
@@ -102,7 +103,8 @@ public static class SpaceWriterEndpoints
         {
             var authorize = await AuthorizerAsync(auth, space, lexicons, ct);
             await using var actor = actors.Open(auth.Did);
-            await actor.Spaces.ApplyUserWritesAsync(space, writes, true, authorize, ct);
+            await actor.Spaces.ApplyUserWritesAsync(space, writes, true, authorize, ct, auth.Member?.Did);
+            await EndSessionsAsync(sessions, space, writes, ct);
         }
         return Results.Json(new { results }, SpaceWireJson.Options);
     }
@@ -115,6 +117,15 @@ public static class SpaceWriterEndpoints
         await using var actor = actors.Open(auth.Did);
         await actor.Spaces.ClearRecordsAsync(space, collection => authorize(SpaceAction.Delete, collection), ct);
         return Results.Json(new { });
+    }
+
+    // Without a membership they are refused anyway. This keeps them from working again if the person comes back.
+    private static async Task EndSessionsAsync(OAuthStore sessions, SpaceReference space, IReadOnlyList<SpaceWrite> writes, CancellationToken ct)
+    {
+        if (space.SpaceType != GroupRecords.MembersSpace)
+            return;
+        foreach (var write in writes.Where(write => write.Action == SpaceWriteAction.Delete && write.Uri.Collection == GroupRecords.Membership))
+            await sessions.EndMemberAsync(space.Authority, GroupRecords.MemberDid(write.Uri.Key), ct);
     }
 
     private static (AuthVerifier.AccessCredentials Auth, SpaceReference Space) Target(HttpContext context, string? space, string? repo)

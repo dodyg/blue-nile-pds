@@ -92,7 +92,7 @@ public class Program
         }
 
         app.UseExceptionHandler("/error");
-        app.UseCors(cors => cors.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader());
+        app.UseCors(cors => cors.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader().WithExposedHeaders("DPoP-Nonce", "WWW-Authenticate"));
         app.UseWebSockets();
         app.UseRouting();
 
