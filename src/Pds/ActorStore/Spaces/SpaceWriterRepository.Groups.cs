@@ -15,19 +15,31 @@ public sealed partial class SpaceWriterRepository
     private string MembersSpace => $"at:space/{_did}/{GroupRecords.MembersSpace}/self";
 
     /// <summary>The roles a member holds in this account's group. A role without a role record grants nothing.</summary>
-    internal async Task<IReadOnlySet<string>> GetGroupRolesAsync(string memberDid, CancellationToken ct)
+    internal async Task<IReadOnlySet<string>> GetGroupRolesAsync(string memberDid, CancellationToken ct) => (await GetGroupRolesAsync([memberDid], ct))[memberDid];
+
+    internal async Task<Dictionary<string, IReadOnlySet<string>>> GetGroupRolesAsync(IReadOnlyCollection<string> dids, CancellationToken ct)
     {
         var space = MembersSpace;
-        var key = GroupRecords.MemberKey(memberDid);
-        var membership = await _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space &&
-            row.Collection == GroupRecords.Membership && row.Rkey == key).Select(row => row.Content).SingleOrDefaultAsync(ct);
-        if (membership is null)
-            return new HashSet<string>();
+        var keys = dids.Select(GroupRecords.MemberKey).ToArray();
+        var records = _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space);
+        var memberships = await records.Where(row => row.Collection == GroupRecords.Membership && EF.Parameter(keys).Contains(row.Rkey))
+            .ToDictionaryAsync(row => row.Rkey, row => row.Content, ct);
+        var defined = new HashSet<string>();
+        if (memberships.Count > 0)
+            defined = await records.Where(row => row.Collection == GroupRecords.Role).Select(row => row.Rkey).ToHashSetAsync(ct);
 
-        var held = GroupRecords.StoredRoles(membership, "roles").ToHashSet(StringComparer.Ordinal);
-        return await _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space && row.Collection == GroupRecords.Role &&
-            held.Contains(row.Rkey)).Select(row => row.Rkey).ToHashSetAsync(ct);
+        var roles = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+        foreach (var member in dids)
+        {
+            var held = new HashSet<string>(StringComparer.Ordinal);
+            if (memberships.TryGetValue(GroupRecords.MemberKey(member), out var membership))
+                held.UnionWith(GroupRecords.StoredRoles(membership, "roles").Where(defined.Contains));
+            roles[member] = held;
+        }
+        return roles;
     }
+
+    internal async Task<bool> IsGroupMemberAsync(string memberDid, CancellationToken ct) => await MembershipAsync(memberDid, ct) is not null;
 
     public Task<bool> IsGroupAsync(CancellationToken ct) => IsGroupSpaceAsync(Reference(MembersSpace), ct);
 
@@ -131,10 +143,14 @@ public sealed partial class SpaceWriterRepository
         if (reference.ToString() != MembersSpace || !roles && members.Count == 0)
             return await ApplyWithinTransactionAsync(reference, writes, ct, authorize);
 
-        var hadAdmin = governed && await HasGroupAdminAsync(ct);
+        var admin = GroupAdmin.None;
+        if (governed)
+            admin = await FindGroupAdminAsync(ct);
+        var changed = await DefinedRolesAsync(writes, ct);
         var commit = await ApplyWithinTransactionAsync(reference, writes, ct, authorize);
-        if (hadAdmin && !await HasGroupAdminAsync(ct))
-            throw Error("LastAdmin", "The group must keep at least one member who can assign every role.");
+        changed.SymmetricExceptWith(await DefinedRolesAsync(writes, ct));
+        if (governed)
+            await RequireGroupAdminAsync(admin, ct);
 
         if (governed)
         {
@@ -148,36 +164,75 @@ public sealed partial class SpaceWriterRepository
             }
         }
 
-        if (GroupAccessChanged is { } changed)
+        // Whether a role exists decides about access, and what it holds doesn't.
+        if (changed.Count > 0)
         {
-            IReadOnlyCollection<string>? affected = members;
-            if (roles)
-                affected = null;
-            await changed(affected, ct);
+            var space = MembersSpace;
+            foreach (var row in await _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space && row.Collection == GroupRecords.Membership)
+                .Select(row => new { row.Rkey, row.Content }).ToListAsync(ct))
+            {
+                if (GroupRecords.StoredRoles(row.Content, "roles").Any(changed.Contains))
+                    members.Add(row.Rkey);
+            }
         }
+        if (members.Count > 0 && GroupAccessChanged is { } sync)
+            await sync(members, ct);
         return commit;
     }
 
-    private async Task<bool> HasGroupAdminAsync(CancellationToken ct)
+    private async Task<HashSet<string>> DefinedRolesAsync(IReadOnlyList<SpaceWrite> writes, CancellationToken ct)
     {
         var space = MembersSpace;
-        var records = _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space);
-        var admins = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var role in await records.Where(row => row.Collection == GroupRecords.Role)
-            .Select(row => new { row.Rkey, row.Content }).ToListAsync(ct))
-        {
-            if (GroupRecords.StoredRoles(role.Content, "canAssign").Contains("*"))
-                admins.Add(role.Rkey);
-        }
-        if (admins.Count == 0)
-            return false;
-
-        await foreach (var content in records.Where(row => row.Collection == GroupRecords.Membership)
-            .Select(row => row.Content).AsAsyncEnumerable().WithCancellation(ct))
-        {
-            if (GroupRecords.StoredRoles(content, "roles").Any(admins.Contains))
-                return true;
-        }
-        return false;
+        var keys = writes.Where(write => write.Uri.Collection == GroupRecords.Role).Select(write => write.Uri.Key).ToArray();
+        if (keys.Length == 0)
+            return [];
+        return await _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space && row.Collection == GroupRecords.Role && keys.Contains(row.Rkey))
+            .Select(row => row.Rkey).ToHashSetAsync(ct);
     }
+
+    /// <summary>The most any one member can do to keep the group governed.</summary>
+    internal async Task<GroupAdmin> FindGroupAdminAsync(CancellationToken ct)
+    {
+        var space = MembersSpace;
+        var policy = await _db.SpaceAuthorities.AsNoTracking().Where(row => row.Space == space && !row.Deleted).Select(row => row.PolicyJson).SingleOrDefaultAsync(ct);
+        if (policy is null)
+            return GroupAdmin.None;
+
+        var policies = new Dictionary<string, AuthorityPolicy> { [space] = Parse(JsonSerializer.Deserialize<JsonElement>(policy)) };
+        var records = _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space);
+        var roles = await records.Where(row => row.Collection == GroupRecords.Role).ToDictionaryAsync(row => row.Rkey, row => row.Content, ct);
+        var assigners = roles.Where(role => GroupRecords.StoredRoles(role.Value, "canAssign").Contains("*")).Select(role => role.Key).ToHashSet(StringComparer.Ordinal);
+        var best = GroupAdmin.None;
+        if (assigners.Count == 0)
+            return best;
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        await foreach (var content in records.Where(row => row.Collection == GroupRecords.Membership).Select(row => row.Content).AsAsyncEnumerable().WithCancellation(ct))
+        {
+            var held = GroupRecords.StoredRoles(content, "roles").Where(roles.ContainsKey).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            if (!held.Any(assigners.Contains) || !seen.Add(string.Join(' ', held)))
+                continue;
+
+            best = GroupAdmin.Assigns;
+            var member = new GroupMember(_did, "", held, ["*"], held.SelectMany(role => GroupRecords.StoredRoles(roles[role], "permissions")), policies);
+            if (new[] { GroupRecords.Role, GroupRecords.Membership }.All(collection =>
+                member.MayWrite(Reference(space), SpaceAction.Create, collection) && member.MayWrite(Reference(space), SpaceAction.Update, collection)))
+                return GroupAdmin.Governs;
+        }
+        return best;
+    }
+
+    internal async Task RequireGroupAdminAsync(GroupAdmin before, CancellationToken ct)
+    {
+        if (before != GroupAdmin.None && await FindGroupAdminAsync(ct) < before)
+            throw Error("LastAdmin", "The group must keep at least one member who can assign every role and change its roles and memberships.");
+    }
+}
+
+/// <summary>Assigns may give every role, but not write the records that do it. Governs may do both.</summary>
+internal enum GroupAdmin
+{
+    None,
+    Assigns,
+    Governs
 }

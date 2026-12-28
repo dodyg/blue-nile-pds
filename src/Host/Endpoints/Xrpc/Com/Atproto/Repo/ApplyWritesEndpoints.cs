@@ -83,6 +83,8 @@ public static class ApplyWritesEndpoints
         var did = await CheckAccountAsync(context, tx.Repo, accountRepository);
         var uri = ATUri.Create(did, tx.Collection, tx.Rkey);
 
+        // Held until the write is done, so that another one can't change whether the record exists.
+        using var repoLock = await actorRepositoryProvider.LockRepoAsync(did, context.RequestAborted);
         await using var actorStore = actorRepositoryProvider.Open(did);
         var current = await actorStore.Record.GetRecordAsync(uri, null, true);
         var isUpdate = current != null;
@@ -91,7 +93,7 @@ public static class ApplyWritesEndpoints
             ? new ApplyWritesUpdate { Collection = tx.Collection, Rkey = tx.Rkey, Value = tx.Record }
             : new ApplyWritesCreate { Collection = tx.Collection, Rkey = tx.Rkey, Value = tx.Record };
 
-        var (commit, writeArr) = await HandleAsync(context, tx.Repo, tx.Validate, tx.SwapCommit, tx.SwapRecord, [write], accountRepository, actorRepositoryProvider, sequencer, writeSnapshotCache, logger, env);
+        var (commit, writeArr) = await HandleAsync(context, tx.Repo, tx.Validate, tx.SwapCommit, tx.SwapRecord, [write], accountRepository, actorRepositoryProvider, sequencer, writeSnapshotCache, logger, env, locked: true);
         var commitMeta = new DefsCommitMeta { Cid = commit.Cid.ToString(), Rev = commit.Rev };
 
         if (isUpdate)
@@ -208,7 +210,8 @@ public static class ApplyWritesEndpoints
         SequencerRepository sequencer,
         WriteSnapshotCache writeSnapshotCache,
         ILogger<Program> logger,
-        ServerEnvironment env)
+        ServerEnvironment env,
+        bool locked = false)
     {
         var did = await CheckAccountAsync(context, repo, accountRepository);
         if (writeOps == null || writeOps.Count > 200)
@@ -270,7 +273,10 @@ public static class ApplyWritesEndpoints
 
         Cid? swapCommitCid = swapCommit != null ? Cid.FromString(swapCommit) : null;
         var writeArr = writes.ToArray();
-        using var repoLock = await actorRepositoryProvider.LockRepoAsync(did, context.RequestAborted);
+        IDisposable? acquired = null;
+        if (!locked)
+            acquired = await actorRepositoryProvider.LockRepoAsync(did, context.RequestAborted);
+        using var repoLock = acquired;
         await using var db = actorRepositoryProvider.Open(did);
         if (auth.Member is { } approver)
         {

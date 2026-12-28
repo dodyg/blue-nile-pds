@@ -318,7 +318,8 @@ public record ServerConfig
         services.AddScoped<Auth>();
 
         // Actor store
-        services.AddScoped<ActorRepositoryProvider>();
+        // One for the whole host: it holds the lock that puts writes to a repo in order.
+        services.AddSingleton<ActorRepositoryProvider>();
 
         // Service JWT builder
         services.AddScoped<ServiceJwtBuilder>();

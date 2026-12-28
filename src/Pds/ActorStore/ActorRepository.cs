@@ -23,7 +23,7 @@ public class ActorRepository : IDisposable, IAsyncDisposable
         Repo = new RepoRepository(db, did, keyPair, _sqlRepoTransactor, Record, blobStore);
         Spaces = new SpaceWriterRepository(db, did, Repo.Blob);
         SpaceAuthority = new SpaceAuthorityRepository(db, did, Spaces);
-        Spaces.GroupAccessChanged = (members, ct) => SpaceAuthority.RemoveUnauthorizedWritersAsync(null, members, ct);
+        Spaces.GroupAccessChanged = (members, ct) => SpaceAuthority.SyncWritersAsync(null, members, ct);
     }
     public SqliteConnection? Connection => _db.Database.GetDbConnection() as SqliteConnection;
     public RepoRepository Repo { get; }

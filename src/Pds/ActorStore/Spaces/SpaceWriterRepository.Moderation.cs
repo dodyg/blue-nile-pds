@@ -52,21 +52,9 @@ public sealed partial class SpaceWriterRepository
 
     public Task<GroupModEvent> AppealAsync(ModSubject subject, string? note, DateTimeOffset now, CancellationToken ct) => TransactAsync(async () =>
     {
-        var events = await _db.GroupModEvents.AsNoTracking().Where(row => row.Subject == subject.Uri && (row.Type == LabelChange || row.Type == Ejection))
-            .OrderBy(row => row.Id).ToListAsync(ct);
-        var labels = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var row in events.Where(row => row.Type == LabelChange))
-        {
-            using var change = JsonDocument.Parse(row.Json);
-            var uri = change.RootElement.GetProperty("uri").GetString()!;
-            if (change.RootElement.TryGetProperty("deleted", out var deleted) && deleted.GetBoolean())
-                labels.Remove(uri);
-            else
-                labels.Add(uri);
-        }
-
-        var ejected = events.Any(row => row.Type == Ejection) && await MembershipAsync(subject.Account, ct) is null;
-        if (labels.Count == 0 && !ejected)
+        var ejected = await MembershipAsync(subject.Account, ct) is null &&
+            await _db.GroupModEvents.AnyAsync(row => row.Subject == subject.Uri && row.Type == Ejection, ct);
+        if (!ejected && !await IsLabeledAsync(subject, ct))
             throw Error("NotAppealable", "There is no label or ejection to appeal.");
 
         await LimitAsync(subject.Account, now, ct);
@@ -179,6 +167,39 @@ public sealed partial class SpaceWriterRepository
         var labels = await _db.SpaceRecords.FromSqlInterpolated($"SELECT * FROM space_record WHERE Space IN ({space}, {members}) AND Collection = {GroupRecords.Label} AND instr(Content, {value}) > 0")
             .AsNoTracking().Select(row => row.Content).ToListAsync(ct);
         return labels.Select(ReadLabel).Any(label => label.Value == Takedown && label.Uri == account && !label.IsExpired);
+    }
+
+    /// <summary>The accounts this group's labels keep out, with each space they are kept out of.</summary>
+    internal async Task<HashSet<(string Space, string Account)>> GetTakedownsAsync(CancellationToken ct)
+    {
+        var (members, value) = (MembersSpace, Encoding.UTF8.GetBytes(Takedown));
+        var labels = await _db.SpaceRecords.FromSqlInterpolated($"SELECT * FROM space_record WHERE Space IN (SELECT Space FROM space_authority WHERE Deleted = 0) AND Collection = {GroupRecords.Label} AND instr(Content, {value}) > 0")
+            .AsNoTracking().Select(row => new { row.Space, row.Content }).ToListAsync(ct);
+        var standing = labels.Select(row => (row.Space, Label: ReadLabel(row.Content))).Where(row => row.Label.Value == Takedown && !row.Label.IsExpired).ToArray();
+        if (standing.Length == 0)
+            return [];
+
+        var others = await _db.SpaceAuthorities.Where(row => !row.Deleted && row.Space != members).Select(row => row.Space).ToListAsync(ct);
+        var takedowns = new HashSet<(string Space, string Account)>();
+        foreach (var (space, label) in standing)
+        {
+            if (space == members)
+                takedowns.UnionWith(others.Select(other => (other, label.Uri)));
+            else
+                takedowns.Add((space, label.Uri));
+        }
+        return takedowns;
+    }
+
+    // A label on an account may stand in any space of the group, and one on a record only beside it.
+    private async Task<bool> IsLabeledAsync(ModSubject subject, CancellationToken ct)
+    {
+        var (space, uri) = (subject.Space.ToString(), Encoding.UTF8.GetBytes(subject.Uri));
+        var labels = _db.SpaceRecords.FromSqlInterpolated($"SELECT * FROM space_record WHERE Space IN (SELECT Space FROM space_authority WHERE Deleted = 0) AND Collection = {GroupRecords.Label} AND instr(Content, {uri}) > 0")
+            .AsNoTracking();
+        if (subject.Collection is not null)
+            labels = labels.Where(row => row.Space == space);
+        return (await labels.Select(row => row.Content).ToListAsync(ct)).Select(ReadLabel).Any(label => label.Uri == subject.Uri && !label.IsExpired);
     }
 
     private sealed record GroupLabel(string Uri, string? Cid, string Value, bool IsExpired);

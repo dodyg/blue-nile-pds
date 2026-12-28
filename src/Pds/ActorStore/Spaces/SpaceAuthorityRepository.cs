@@ -41,13 +41,25 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
             if (prior.Type == Group && policy.Type != Group && SpaceWriterRepository.HoldsGroup(reference))
                 throw Error("InvalidRequest", "A group's meta and members spaces must keep a group policy.");
             if (prior.Type != policy.Type)
+            {
                 await db.SpaceMembers.Where(member => member.Space == space).ExecuteDeleteAsync(token);
+                // Nobody here can tell whether a managing app takes back those the old policy held out.
+                if (policy.Type == Managed)
+                    await db.SpaceWriters.Where(writer => writer.Space == space && writer.Removed)
+                        .ExecuteUpdateAsync(set => set.SetProperty(writer => writer.Digest, (byte[]?)null), token);
+            }
 
+            var holdsMembers = reference == MembersReference();
+            var admin = GroupAdmin.None;
+            if (holdsMembers)
+                admin = await repo.FindGroupAdminAsync(token);
             row.PolicyJson = policy.Value.GetRawText();
+            await db.SaveChangesAsync(token);
+            if (holdsMembers)
+                await repo.RequireGroupAdminAsync(admin, token);
             await PublishAsync(reference, row, policy, token);
             await SyncGroupIndexAsync(token);
-            if (policy.Type == Group)
-                await RemoveUnauthorizedWritersAsync(space, null, token);
+            await SyncWritersAsync(space, null, token);
         }, ct);
 
     public Task DeleteAsync(SpaceReference reference, CancellationToken ct, string? groupMember = null) =>
@@ -75,7 +87,7 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
         {
             await RequireAsync(reference, groupMember, SpaceManagement.Update, token);
             var row = await FindActiveAsync(space, token);
-            await RemoveTrackedWriterAsync(row, writerDid, token);
+            await RemoveTrackedWriterAsync(row, writerDid, false, token);
         }, ct);
 
     public Task UpdateMembersAsync(SpaceReference reference, IReadOnlyList<SpaceMemberChange> changes, CancellationToken ct, string? groupMember = null) =>
@@ -92,7 +104,7 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
                     if (current is not null)
                     {
                         db.SpaceMembers.Remove(current);
-                        await RemoveTrackedWriterAsync(row, change.Did, token);
+                        await RemoveTrackedWriterAsync(row, change.Did, !policy.PublicWrite, token);
                     }
                     continue;
                 }
@@ -104,10 +116,11 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
                 current.Read = change.Read.Value;
                 current.Write = change.Write.Value;
                 if (!current.Write)
-                    await RemoveTrackedWriterAsync(row, change.Did, token);
+                    await RemoveTrackedWriterAsync(row, change.Did, true, token);
             }
 
             await db.SaveChangesAsync(token);
+            await SyncWritersAsync(space, changes.Select(change => GroupRecords.MemberKey(change.Did)).ToHashSet(), token);
             await PublishAsync(reference, row, policy, token);
         }, ct);
 
@@ -266,17 +279,21 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
         return writes;
     }
 
-    private async Task RemoveTrackedWriterAsync(SpaceAuthority row, string writerDid, CancellationToken ct)
+    /// <summary>A writer who is only held out comes back with their access.</summary>
+    private async Task RemoveTrackedWriterAsync(SpaceAuthority row, string writerDid, bool held, CancellationToken ct)
     {
         var writer = await db.SpaceWriters.FindAsync([row.Space, writerDid], ct);
-        if (writer is null || writer.Removed)
+        if (writer is null)
+            return;
+        if (!held)
+            writer.Digest = null;
+        if (writer.Removed)
             return;
 
         var previous = row.Rev;
         row.Rev = TID.NextStr(previous);
         writer.SpaceRev = row.Rev;
         writer.Removed = true;
-        writer.Digest = null;
         await QueueUpdateAsync(row, SpaceUpdate.ForWriter(writer, previous), ct);
     }
 

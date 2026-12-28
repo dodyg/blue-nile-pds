@@ -1,7 +1,12 @@
 using System.Net;
 using System.Text.Json;
+using BlueNilePds.Core.Common;
+using BlueNilePds.Host.Services;
 using BlueNilePds.Host.Tests.Infrastructure;
+using BlueNilePds.Pds.ActorStore;
 using BlueNilePds.Pds.ActorStore.Spaces;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using static BlueNilePds.Host.Tests.GroupSpaceTests;
 
 namespace BlueNilePds.Host.Tests;
@@ -160,6 +165,86 @@ public class GroupModerationTests
     }
 
     [Test]
+    public async Task ALiftedTakedownListsTheWriterWhereTheirRepoIs()
+    {
+        using var http = Factory.CreateClient();
+        var group = await CreateGroupAsync(http);
+        var (author, late) = (await MemberAsync(http, group), await MemberAsync(http, group));
+        var space = await CreateSpaceAsync(http, group, Posts, Policy([Grant("member", read: true, write: true)]));
+        await Assert.That(await NotifyAsync(http, author, space)).IsTrue();
+        await LabelAsync(http, group, Members(group), "3jzfcijpj2z2a", author.Did, "!takedown");
+        await LabelAsync(http, group, Members(group), "3jzfcijpj2z2b", late.Did, "!takedown");
+
+        var (written, first) = (TID.NextStr(), TID.NextStr());
+        await Assert.That(await NotifyAsync(http, author, space, written)).IsFalse();
+        await Assert.That(await NotifyAsync(http, late, space, first)).IsFalse();
+        await Assert.That((await WriterAsync(group, author, space))!.Removed).IsTrue();
+        await Assert.That(await WriterAsync(group, late, space)).IsNull().Because("someone who was never listed isn't listed as removed");
+
+        await DeleteAsync(http, group, Members(group), Label, "3jzfcijpj2z2a");
+        await DeleteAsync(http, group, Members(group), Label, "3jzfcijpj2z2b");
+        await Assert.That(await RevAsync(group, author, space)).IsEqualTo(written);
+        await Assert.That(await RevAsync(group, late, space)).IsEqualTo(first);
+
+        // A label in the space itself, gone with everything else the group cleared there.
+        await LabelAsync(http, group, space, "3jzfcijpj2z2c", author.Did, "!takedown");
+        await Assert.That(await IsWriterAsync(group, author, space)).IsFalse();
+        await OkAsync(http, group, "clearRecords", new { space, repo = group.Did });
+        await Assert.That(await RevAsync(group, author, space)).IsEqualTo(written);
+    }
+
+    [Test]
+    public async Task ALapsedTakedownListsTheWriterAgain()
+    {
+        using var http = Factory.CreateClient();
+        var group = await CreateGroupAsync(http);
+        var author = await MemberAsync(http, group);
+        var space = await CreateSpaceAsync(http, group, Posts, Policy([Grant("member", read: true, write: true)]));
+        await Assert.That(await NotifyAsync(http, author, space)).IsTrue();
+        var expires = DateTimeOffset.UtcNow.AddSeconds(4);
+        await LabelAsync(http, group, Members(group), "3jzfcijpj2z2a", author.Did, "!takedown", expires);
+        var written = TID.NextStr();
+        await Assert.That(await NotifyAsync(http, author, space, written)).IsFalse();
+        await DispatchAsync(group);
+        await Assert.That(await IsWriterAsync(group, author, space)).IsFalse();
+
+        await Task.Delay(expires - DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(200));
+        await DispatchAsync(group);
+        await Assert.That(await RevAsync(group, author, space)).IsEqualTo(written);
+    }
+
+    [Test]
+    public async Task AnAppealNeedsALabelThatStillStands()
+    {
+        using var http = Factory.CreateClient();
+        var group = await CreateGroupAsync(http);
+        var author = await MemberAsync(http, group);
+        var (cleared, deleted) = (await CreateSpaceAsync(http, group, Posts, Policy([]), "cleared"), await CreateSpaceAsync(http, group, Posts, Policy([]), "deleted"));
+        async Task<string> AppealAsync(string subject) => Error(await AskAsync(http, author, "submitAppeal", new { group = group.Did, subject }));
+        string Post(string space) => $"{space}/{author.Did}/com.example.post/one";
+
+        await LabelAsync(http, group, cleared, "3jzfcijpj2z2a", Post(cleared), "!hide");
+        await LabelAsync(http, group, deleted, "3jzfcijpj2z2b", Post(deleted), "!hide");
+        await Assert.That(await AppealAsync(Post(cleared))).IsEqualTo("");
+        await Assert.That(await AppealAsync(Post(deleted))).IsEqualTo("");
+        await OkAsync(http, group, "clearRecords", new { space = cleared, repo = group.Did });
+        await OkAsync(http, group, "deleteSpace", new { space = deleted });
+        await Assert.That(await AppealAsync(Post(cleared))).IsEqualTo("NotAppealable");
+        await Assert.That(await AppealAsync(Post(deleted))).IsEqualTo("NotAppealable");
+
+        // A group that moved here brought its labels, but not the queue's history.
+        await LabelAsync(http, group, Members(group), "3jzfcijpj2z2c", author.Did, "rude");
+        using (var scope = Factory.Services.CreateScope())
+        {
+            await using var actor = scope.ServiceProvider.GetRequiredService<ActorRepositoryProvider>().Open(group.Did);
+            await actor.Repo.Blob.Db.GroupModEvents.ExecuteDeleteAsync();
+        }
+        await Assert.That(await AppealAsync(author.Did)).IsEqualTo("");
+        await LabelAsync(http, group, Members(group), "3jzfcijpj2z2c", author.Did, "rude", DateTimeOffset.UtcNow.AddDays(-1));
+        await Assert.That(await AppealAsync(author.Did)).IsEqualTo("NotAppealable");
+    }
+
+    [Test]
     public async Task ALabelStaysBesideWhatItIsAbout()
     {
         using var http = Factory.CreateClient();
@@ -198,10 +283,28 @@ public class GroupModerationTests
         return member;
     }
 
-    private static object Record(string uri, string val) => new Dictionary<string, object> { ["$type"] = Label, ["uri"] = uri, ["val"] = val, ["cts"] = CreatedAt };
+    private static Dictionary<string, object> Record(string uri, string val) => new Dictionary<string, object> { ["$type"] = Label, ["uri"] = uri, ["val"] = val, ["cts"] = CreatedAt };
 
-    private static Task LabelAsync(HttpClient http, AccountInfo group, string space, string rkey, string uri, string val) =>
-        OkAsync(http, group, "putRecord", new { space, repo = group.Did, collection = Label, rkey, record = Record(uri, val) });
+    private static Task LabelAsync(HttpClient http, AccountInfo group, string space, string rkey, string uri, string val, DateTimeOffset? expires = null)
+    {
+        var record = Record(uri, val);
+        if (expires is { } time)
+            record["exp"] = time.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+        return OkAsync(http, group, "putRecord", new { space, repo = group.Did, collection = Label, rkey, record });
+    }
+
+    private static async Task<string?> RevAsync(AccountInfo group, AccountInfo writer, string space)
+    {
+        if (await WriterAsync(group, writer, space) is { Removed: false } row)
+            return row.RepoRev;
+        return null;
+    }
+
+    private static async Task DispatchAsync(AccountInfo group)
+    {
+        using var scope = Factory.Services.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<SpaceFederationService>().DispatchAsync(group.Did, CancellationToken.None);
+    }
 
     private static Task<string?> LabelErrorAsync(HttpClient http, AccountInfo group, string space, string rkey, string uri) =>
         ErrorAsync(http, group, "putRecord", new { space, repo = group.Did, collection = Label, rkey, record = Record(uri, "!hide") });

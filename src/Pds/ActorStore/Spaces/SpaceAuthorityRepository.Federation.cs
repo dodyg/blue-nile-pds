@@ -4,6 +4,7 @@ using BlueNilePds.Core.CommonWeb.Spaces;
 using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Pds.Xrpc;
 using Microsoft.EntityFrameworkCore;
+using static BlueNilePds.Pds.ActorStore.Spaces.AuthorityPolicy;
 
 namespace BlueNilePds.Pds.ActorStore.Spaces;
 
@@ -44,11 +45,41 @@ public sealed partial class SpaceAuthorityRepository
             await RecordWriterCoreAsync(row, writerDid, repoRev, digest, token);
         }, ct);
 
+    /// <summary>
+    /// Keeps where the repo of someone who may not write now has got to, for when they may again. A stranger's isn't kept, and a writer
+    /// removed on purpose stays out. A row without a space revision was never in the writer set.
+    /// </summary>
+    public Task HoldWriterAsync(SpaceReference reference, string writerDid, string repoRev, byte[] digest, SpaceAuthorityView authorized, CancellationToken ct) =>
+        MutateAsync(reference, async (space, token) =>
+        {
+            var row = await FindActiveAsync(space, token);
+            await AssertDecisionCurrentAsync(reference, writerDid, authorized, token);
+            var writer = await db.SpaceWriters.FindAsync([space, writerDid], token);
+            if (writer is null)
+            {
+                var known = authorized.TakenDown || authorized.Policy.Type == Member && authorized.MemberWrite is not null ||
+                    authorized.Policy.Type == Group && await repo.IsGroupMemberAsync(writerDid, token);
+                if (!known)
+                    return;
+                db.SpaceWriters.Add(new SpaceWriter { Space = space, Did = writerDid, SpaceRev = "", RepoRev = repoRev, Digest = digest, Removed = true });
+                return;
+            }
+
+            if (writer.Digest is null || !writer.Removed && !authorized.TakenDown)
+                return;
+            if (string.CompareOrdinal(repoRev, writer.RepoRev) > 0)
+            {
+                writer.RepoRev = repoRev;
+                writer.Digest = digest;
+            }
+            await RemoveTrackedWriterAsync(row, writerDid, true, token);
+        }, ct);
+
     public async Task<List<SpaceWriter>> ListWritersAsync(SpaceReference reference, string? cursor, int limit, CancellationToken ct)
     {
         var space = OwnedSpace(reference);
         _ = await GetAsync(reference, null, ct);
-        var writers = db.SpaceWriters.AsNoTracking().Where(row => row.Space == space);
+        var writers = db.SpaceWriters.AsNoTracking().Where(row => row.Space == space && row.SpaceRev != "");
         if (cursor is not null)
             writers = writers.Where(row => string.Compare(row.SpaceRev, cursor) > 0);
         return await writers.OrderBy(row => row.SpaceRev).Take(limit).ToListAsync(ct);
@@ -128,18 +159,27 @@ public sealed partial class SpaceAuthorityRepository
     {
         var writer = await db.SpaceWriters.FindAsync([row.Space, writerDid], ct);
         if (writer is not null && string.CompareOrdinal(repoRev, writer.RepoRev) <= 0)
+        {
+            if (writer.Removed && writer.Digest is not null)
+                await ListWriterAsync(row, writer, ct);
             return;
+        }
 
-        var previous = row.Rev;
-        row.Rev = TID.NextStr(previous);
         if (writer is null)
         {
-            writer = new SpaceWriter { Space = row.Space, Did = writerDid, SpaceRev = row.Rev };
+            writer = new SpaceWriter { Space = row.Space, Did = writerDid, SpaceRev = "" };
             db.SpaceWriters.Add(writer);
         }
-        writer.SpaceRev = row.Rev;
         writer.RepoRev = repoRev;
         writer.Digest = digest;
+        await ListWriterAsync(row, writer, ct);
+    }
+
+    private async Task ListWriterAsync(SpaceAuthority row, SpaceWriter writer, CancellationToken ct)
+    {
+        var previous = row.Rev;
+        row.Rev = TID.NextStr(previous);
+        writer.SpaceRev = row.Rev;
         writer.Removed = false;
         await QueueUpdateAsync(row, SpaceUpdate.ForWriter(writer, previous), ct);
     }

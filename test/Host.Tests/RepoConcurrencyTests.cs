@@ -59,6 +59,30 @@ public class RepoConcurrencyTests
     }
 
     [Test]
+    public async Task SimultaneousFirstPutsAllSucceed()
+    {
+        using var client = Factory.CreateClient();
+        var account = await AccountHelper.CreateAccountAsync(client);
+        for (var round = 0; round < 5; round++)
+        {
+            var rkey = $"note{round}";
+            var cids = await Task.WhenAll(Enumerable.Range(0, 6).Select(async index =>
+            {
+                using var response = await PostAsync(client, account, "com.atproto.repo.putRecord", new
+                {
+                    repo = account.Did, collection = Collection, rkey, validate = false,
+                    record = new Dictionary<string, object> { ["$type"] = Collection, ["text"] = $"note {index}" }
+                });
+                await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+                return (await AuthTestHelper.ReadJsonAsync(response)).GetProperty("cid").GetString()!;
+            }));
+
+            using var kept = await client.GetAsync($"/xrpc/com.atproto.repo.getRecord?repo={account.Did}&collection={Collection}&rkey={rkey}");
+            await Assert.That(cids).Contains((await AuthTestHelper.ReadJsonAsync(kept)).GetProperty("cid").GetString()!);
+        }
+    }
+
+    [Test]
     public async Task ChangingAHandleSendsAnIdentityEvent()
     {
         using var client = Factory.CreateClient();

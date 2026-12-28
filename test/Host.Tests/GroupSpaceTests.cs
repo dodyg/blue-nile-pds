@@ -9,6 +9,7 @@ using BlueNilePds.Core.Crypto;
 using BlueNilePds.Host.Services;
 using BlueNilePds.Host.Tests.Infrastructure;
 using BlueNilePds.Pds.ActorStore;
+using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Pds.ActorStore.Spaces;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -17,6 +18,7 @@ namespace BlueNilePds.Host.Tests;
 public class GroupSpaceTests
 {
     private const string PostSpace = "com.example.forum";
+    private const string TargetHost = "group-target.example.test";
     internal const string CreatedAt = "2026-12-27T00:00:00.000Z";
 
     internal static readonly TestWebAppFactory Factory = new(new Dictionary<string, string?>
@@ -214,12 +216,7 @@ public class GroupSpaceTests
     [Test]
     public async Task AGroupMovesToAnotherHostWithItsRolesInForce()
     {
-        const string targetHost = "group-target.example.test";
-        await using var target = new TestWebAppFactory(new Dictionary<string, string?>
-        {
-            ["Config:PDS_HOSTNAME"] = targetHost, ["Config:PDS_JWT_SECRET"] = "abcdef0123456789abcdef0123456789",
-            ["Config:PDS_ACCEPTING_SPACE_IMPORTS"] = "true", ["Config:PDS_GROUPS_ENABLED"] = "true"
-        });
+        await using var target = Target();
         using var client = Factory.CreateClient();
         using var moved = target.CreateClient();
         var group = await CreateGroupAsync(client);
@@ -230,13 +227,7 @@ public class GroupSpaceTests
         await Assert.That(await NotifyAsync(client, member, space)).IsTrue();
         await Assert.That(await NotifyAsync(client, former, space)).IsTrue();
 
-        using var token = await SendAsync(client, group.AccessJwt, "com.atproto.server.getServiceAuth?aud=" +
-            Uri.EscapeDataString("did:web:" + targetHost) + "&lxm=com.atproto.server.createAccount");
-        token.EnsureSuccessStatusCode();
-        using var created = await SendAsync(moved, (await AuthTestHelper.ReadJsonAsync(token)).GetProperty("token").GetString(),
-            "com.atproto.server.createAccount", JsonContent.Create(new { did = group.Did, handle = group.Handle, email = group.Email, password = group.Password }));
-        created.EnsureSuccessStatusCode();
-        var jwt = (await AuthTestHelper.ReadJsonAsync(created)).GetProperty("accessJwt").GetString();
+        var jwt = await MoveAccountAsync(client, moved, group);
 
         var metadata = await ExportAsync(client, group, "exportSpaceMeta", space);
         await SetRolesAsync(client, group, former, "member");
@@ -250,6 +241,138 @@ public class GroupSpaceTests
         await Assert.That(await IsWriterAsync(group, member, space, target)).IsTrue();
         await Assert.That(await IsWriterAsync(group, former, space, target)).IsFalse();
         await Assert.That((await RecordsAsync(group, Members(group), GroupRecords.Index, target)).Single().GetProperty("space").GetString()).IsEqualTo(space);
+    }
+
+    [Test]
+    public async Task ASpaceImportedAfterTheMembersIsInTheIndex()
+    {
+        await using var target = Target();
+        using var client = Factory.CreateClient();
+        using var moved = target.CreateClient();
+        var group = await CreateGroupAsync(client);
+        var early = await CreateSpaceAsync(client, group, PostSpace, Policy([]), "early");
+        var jwt = await MoveAccountAsync(client, moved, group);
+        await ImportAsync(moved, jwt, "importSpaceMeta", await ExportAsync(client, group, "exportSpaceMeta", Members(group)));
+        await ImportAsync(moved, jwt, "importRepo", await ExportAsync(client, group, "getRepo", Members(group)));
+        await Assert.That(await IndexAsync(group, target)).IsEquivalentTo(new[] { early });
+
+        var late = await CreateSpaceAsync(client, group, PostSpace, Policy([]), "late");
+        await ImportAsync(moved, jwt, "importSpaceMeta", await ExportAsync(client, group, "exportSpaceMeta", late));
+        await Assert.That(await IndexAsync(group, target)).IsEquivalentTo(new[] { early, late }).Because("a listed space may still be on its way");
+        await OkAsync(client, group, "updateSpace", new { space = late, policy = Policy([], unlisted: true) });
+        await ImportAsync(moved, jwt, "importSpaceMeta", await ExportAsync(client, group, "exportSpaceMeta", late));
+        await Assert.That(await IndexAsync(group, target)).IsEquivalentTo(new[] { early });
+    }
+
+    [Test]
+    public async Task AccessThatComesBackListsTheWriterWhereTheirRepoIs()
+    {
+        using var client = Factory.CreateClient();
+        var group = await CreateGroupAsync(client);
+        var (writer, removed) = (await AccountHelper.CreateAccountAsync(client), await AccountHelper.CreateAccountAsync(client));
+        await PutAsync(client, group, GroupRecords.Role, "poster", new { });
+        var space = await CreateSpaceAsync(client, group, PostSpace, Policy([Grant("poster", write: true)]));
+        foreach (var account in new[] { writer, removed })
+        {
+            await SetRolesAsync(client, group, account, "member", "poster");
+            await Assert.That(await NotifyAsync(client, account, space)).IsTrue();
+        }
+        await OkAsync(client, group, "removeWriter", new { space, repo = removed.Did });
+
+        var membership = new { space = Members(group), repo = group.Did, collection = GroupRecords.Membership, rkey = writer.Did };
+        var role = new { space = Members(group), repo = group.Did, collection = GroupRecords.Role, rkey = "poster" };
+        await ReturnsAsync(() => SetRolesAsync(client, group, writer, "member"), () => SetRolesAsync(client, group, writer, "member", "poster"));
+        await ReturnsAsync(() => OkAsync(client, group, "deleteRecord", membership), () => SetRolesAsync(client, group, writer, "poster"));
+        await ReturnsAsync(() => OkAsync(client, group, "deleteRecord", role), () => PutAsync(client, group, GroupRecords.Role, "poster", new { }));
+        await ReturnsAsync(() => OkAsync(client, group, "updateSpace", new { space, policy = Policy([Grant("poster", read: true)]) }),
+            () => OkAsync(client, group, "updateSpace", new { space, policy = Policy([Grant("poster", write: true)]) }));
+
+        // Taken out on purpose, also while their role was gone, someone stays out until they write again.
+        await SetRolesAsync(client, group, removed, "member");
+        await SetRolesAsync(client, group, removed, "member", "poster");
+        await Assert.That(await IsWriterAsync(group, removed, space)).IsFalse();
+        await Assert.That(await NotifyAsync(client, removed, space)).IsTrue();
+        await SetRolesAsync(client, group, removed, "member");
+        await OkAsync(client, group, "removeWriter", new { space, repo = removed.Did });
+        await SetRolesAsync(client, group, removed, "member", "poster");
+        await Assert.That(await IsWriterAsync(group, removed, space)).IsFalse();
+
+        async Task ReturnsAsync(Func<Task> lose, Func<Task> regain)
+        {
+            await lose();
+            await Assert.That(await IsWriterAsync(group, writer, space)).IsFalse();
+            var rev = TID.NextStr();
+            await Assert.That(await NotifyAsync(client, writer, space, rev)).IsFalse();
+            await regain();
+            var row = await WriterAsync(group, writer, space);
+            await Assert.That(row!.Removed).IsFalse();
+            await Assert.That(row.RepoRev).IsEqualTo(rev);
+        }
+    }
+
+    [Test]
+    public async Task AMemberListedAgainWithWriteIsAWriterAgain()
+    {
+        using var client = Factory.CreateClient();
+        var (owner, writer) = (await AccountHelper.CreateAccountAsync(client), await AccountHelper.CreateAccountAsync(client));
+        var space = await CreateSpaceAsync(client, owner, PostSpace, new Dictionary<string, object> { ["$type"] = AuthorityPolicy.Member });
+        async Task PutMemberAsync(bool write)
+        {
+            using var response = await SendAsync(client, owner.AccessJwt, "com.atproto.memberspace.putMembers",
+                JsonContent.Create(new { space, members = new[] { new { did = writer.Did, read = true, write } } }));
+            response.EnsureSuccessStatusCode();
+        }
+
+        await PutMemberAsync(true);
+        await Assert.That(await NotifyAsync(client, writer, space)).IsTrue();
+        await PutMemberAsync(false);
+        var rev = TID.NextStr();
+        await Assert.That(await NotifyAsync(client, writer, space, rev)).IsFalse();
+        await Assert.That(await IsWriterAsync(owner, writer, space)).IsFalse();
+        await PutMemberAsync(true);
+        await Assert.That((await WriterAsync(owner, writer, space))!.RepoRev).IsEqualTo(rev);
+        await Assert.That(await IsWriterAsync(owner, writer, space)).IsTrue();
+    }
+
+    [Test]
+    public async Task SomeoneCanAlwaysChangeRolesAndMemberships()
+    {
+        using var client = Factory.CreateClient();
+        var group = await CreateGroupAsync(client);
+        var (admin, helper) = (await AccountHelper.CreateAccountAsync(client), await AccountHelper.CreateAccountAsync(client));
+        var full = new { canAssign = new[] { "*" }, permissions = new[] { "include:org.atgrp.authManageAdmin" } };
+        await PutAsync(client, group, GroupRecords.Role, "admin", full);
+        await PutAsync(client, group, GroupRecords.Role, "helper", new { canAssign = new[] { "*" }, permissions = new[] { "include:org.atgrp.authManageMembers" } });
+        await SetRolesAsync(client, group, admin, "admin");
+        await SetRolesAsync(client, group, helper, "helper");
+
+        foreach (var permissions in new[] { [], new[] { "include:org.atgrp.authManageMembers" } })
+            await Assert.That(await PutErrorAsync(client, group, GroupRecords.Role, "admin", new { canAssign = new[] { "*" }, permissions })).IsEqualTo("LastAdmin");
+        await Assert.That(await ErrorAsync(client, group, "deleteRecord",
+            new { space = Members(group), repo = group.Did, collection = GroupRecords.Membership, rkey = admin.Did })).IsEqualTo("LastAdmin");
+
+        // The members space's own policy can hold the power as well.
+        const string manage = "space:org.atgrp.members?skey=self&collection=org.atgrp.role&collection=org.atgrp.membership&action=create&action=update&action=delete";
+        await OkAsync(client, group, "updateSpace", new { space = Members(group), policy = Policy([Grant("member", read: true), new { role = "helper", permissions = new[] { manage } }]) });
+        await PutAsync(client, group, GroupRecords.Role, "admin", new { });
+        await Assert.That(await ErrorAsync(client, group, "updateSpace", new { space = Members(group), policy = Policy([Grant("member", read: true)]) })).IsEqualTo("LastAdmin");
+    }
+
+    private static TestWebAppFactory Target() => new(new Dictionary<string, string?>
+    {
+        ["Config:PDS_HOSTNAME"] = TargetHost, ["Config:PDS_JWT_SECRET"] = "abcdef0123456789abcdef0123456789",
+        ["Config:PDS_ACCEPTING_SPACE_IMPORTS"] = "true", ["Config:PDS_GROUPS_ENABLED"] = "true"
+    });
+
+    private static async Task<string?> MoveAccountAsync(HttpClient client, HttpClient moved, AccountInfo group)
+    {
+        using var token = await SendAsync(client, group.AccessJwt, "com.atproto.server.getServiceAuth?aud=" +
+            Uri.EscapeDataString("did:web:" + TargetHost) + "&lxm=com.atproto.server.createAccount");
+        token.EnsureSuccessStatusCode();
+        using var created = await SendAsync(moved, (await AuthTestHelper.ReadJsonAsync(token)).GetProperty("token").GetString(),
+            "com.atproto.server.createAccount", JsonContent.Create(new { did = group.Did, handle = group.Handle, email = group.Email, password = group.Password }));
+        created.EnsureSuccessStatusCode();
+        return (await AuthTestHelper.ReadJsonAsync(created)).GetProperty("accessJwt").GetString();
     }
 
     internal static async Task<AccountInfo> CreateGroupAsync(HttpClient client)
@@ -315,7 +438,7 @@ public class GroupSpaceTests
     }
 
     /// <summary>Announces a write in the writer's own repo, as their PDS would. Returns whether the group accepted it.</summary>
-    internal static async Task<bool> NotifyAsync(HttpClient client, AccountInfo writer, string space)
+    internal static async Task<bool> NotifyAsync(HttpClient client, AccountInfo writer, string space, string? rev = null)
     {
         string proof;
         using (var scope = Factory.Services.CreateScope())
@@ -324,17 +447,20 @@ public class GroupSpaceTests
         var digest = Convert.ToBase64String(SHA256.HashData("test writer data"u8)).TrimEnd('=');
         using var response = await SendAsync(client, proof, "com.atproto.space.notifyRepoUpdate", JsonContent.Create(new
         {
-            space, repo = writer.Did, repoRev = TID.NextStr(), data = new Dictionary<string, string> { ["$bytes"] = digest }
+            space, repo = writer.Did, repoRev = rev ?? TID.NextStr(), data = new Dictionary<string, string> { ["$bytes"] = digest }
         }));
         return response.IsSuccessStatusCode;
     }
 
-    internal static async Task<bool> IsWriterAsync(AccountInfo group, AccountInfo writer, string space, TestWebAppFactory? host = null)
+    internal static async Task<bool> IsWriterAsync(AccountInfo group, AccountInfo writer, string space, TestWebAppFactory? host = null) =>
+        await WriterAsync(group, writer, space, host) is { Removed: false };
+
+    internal static async Task<SpaceWriter?> WriterAsync(AccountInfo group, AccountInfo writer, string space, TestWebAppFactory? host = null)
     {
         using var scope = (host ?? Factory).Services.CreateScope();
         await using var actor = scope.ServiceProvider.GetRequiredService<ActorRepositoryProvider>().Open(group.Did);
         SpaceReference.TryParse(space, out var reference);
-        return (await actor.SpaceAuthority.ListWritersAsync(reference!, null, 100, default)).Any(row => row.Did == writer.Did && !row.Removed);
+        return (await actor.SpaceAuthority.ListWritersAsync(reference!, null, 100, default)).SingleOrDefault(row => row.Did == writer.Did);
     }
 
     internal static async Task<List<JsonElement>> RecordsAsync(AccountInfo group, string space, string collection, TestWebAppFactory? host = null)
@@ -346,8 +472,8 @@ public class GroupSpaceTests
             .Select(record => DagCborJson.ToJsonElement(SpaceStar.ReadMap(record.Content))).ToList();
     }
 
-    private static async Task<string[]> IndexAsync(AccountInfo group) =>
-        (await RecordsAsync(group, Members(group), GroupRecords.Index)).Select(record => record.GetProperty("space").GetString()!).ToArray();
+    private static async Task<string[]> IndexAsync(AccountInfo group, TestWebAppFactory? host = null) =>
+        (await RecordsAsync(group, Members(group), GroupRecords.Index, host)).Select(record => record.GetProperty("space").GetString()!).ToArray();
 
     private static async Task<byte[]> ExportAsync(HttpClient client, AccountInfo group, string method, string space)
     {

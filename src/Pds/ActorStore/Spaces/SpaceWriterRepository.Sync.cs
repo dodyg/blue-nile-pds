@@ -45,7 +45,8 @@ public sealed partial class SpaceWriterRepository
             var removed = reference.Authority == _did
                 ? records.Where(row => row.Collection != PolicyCollection && row.Collection != MemberCollection)
                 : records;
-            foreach (var collection in await removed.Select(row => row.Collection).Distinct().ToArrayAsync(ct))
+            var collections = await removed.Select(row => row.Collection).Distinct().ToArrayAsync(ct);
+            foreach (var collection in collections)
                 authorizeDelete(collection);
 
             var links = _db.SpaceRecordBlobs.Where(row => row.Space == space);
@@ -64,6 +65,8 @@ public sealed partial class SpaceWriterRepository
             repo.HashState = hash.GetState();
             _db.SpaceWriterNotifications.Add(new SpaceWriterNotification { Space = space, Rev = repo.Rev, Digest = hash.GetDigest() });
             await _db.SaveChangesAsync(ct);
+            if (reference.Authority == _did && collections.Contains(GroupRecords.Label) && GroupAccessChanged is { } changed)
+                await changed(null, ct);
             await tx.CommitAsync(ct);
         }
         catch

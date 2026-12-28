@@ -15,26 +15,78 @@ public sealed partial class SpaceAuthorityRepository
         return (held.Any(grant => grant.Read), held.Any(grant => grant.Write));
     }
 
-    /// <summary>Takes writers whose roles no longer grant write, or whom the group took down, out of its spaces.</summary>
-    internal async Task RemoveUnauthorizedWritersAsync(string? onlySpace, IReadOnlyCollection<string>? members, CancellationToken ct)
+    /// <summary>
+    /// Brings the writer sets in line with who may write now. Someone who lost access is held out: their row keeps its digest and follows their
+    /// repo, so that they are listed again where it is by then. A writer removed on purpose has no digest, and waits for their next write.
+    /// </summary>
+    internal async Task SyncWritersAsync(string? onlySpace, IReadOnlyCollection<string>? members, CancellationToken ct)
     {
-        var rolesOf = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
-        foreach (var (row, policy) in await SpacesAsync(ct))
+        foreach (var (row, writer, returns) in await ReviewWritersAsync(onlySpace, members, false, ct))
         {
-            if (onlySpace is not null && row.Space != onlySpace)
-                continue;
-
-            var writers = await db.SpaceWriters.AsNoTracking().Where(writer => writer.Space == row.Space && !writer.Removed &&
-                writer.Did != did).Select(writer => writer.Did).ToListAsync(ct);
-            foreach (var writer in writers.Where(writer => members is null || members.Contains(GroupRecords.MemberKey(writer))))
-            {
-                if (!rolesOf.TryGetValue(writer, out var roles))
-                    rolesOf[writer] = roles = await repo.GetGroupRolesAsync(writer, ct);
-                if (policy.Type == Group && !GroupAccess(policy, roles).Write || await repo.IsTakenDownAsync(writer, ParseSpace(row.Space), ct))
-                    await RemoveTrackedWriterAsync(row, writer, ct);
-            }
+            if (returns)
+                await ListWriterAsync(row, (await db.SpaceWriters.FindAsync([row.Space, writer], ct))!, ct);
+            else
+                await RemoveTrackedWriterAsync(row, writer, true, ct);
         }
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>Lists writers again whose takedown has lapsed, which no write announces.</summary>
+    public async Task RestoreWritersAsync(CancellationToken ct)
+    {
+        if (!await db.SpaceWriters.AnyAsync(writer => writer.Removed && writer.Digest != null, ct))
+            return;
+
+        var returning = await ReviewWritersAsync(null, null, true, ct);
+        if (returning.Count > 0)
+            await MutateAsync(ParseSpace(returning[0].Row.Space),
+                (_, token) => SyncWritersAsync(null, returning.Select(item => GroupRecords.MemberKey(item.Writer)).ToHashSet(), token), ct);
+    }
+
+    // Reads everything it needs once, however many writers and spaces there are.
+    private async Task<List<(SpaceAuthority Row, string Writer, bool Returns)>> ReviewWritersAsync(string? onlySpace, IReadOnlyCollection<string>? members,
+        bool heldOnly, CancellationToken ct)
+    {
+        var spaces = (await SpacesAsync(ct)).Where(item => onlySpace is null || item.Row.Space == onlySpace).ToDictionary(item => item.Row.Space);
+        var names = spaces.Keys.ToArray();
+        var rows = db.SpaceWriters.AsNoTracking().Where(writer => EF.Parameter(names).Contains(writer.Space) && writer.Did != did &&
+            (!writer.Removed || writer.Digest != null));
+        if (heldOnly)
+            rows = rows.Where(writer => writer.Removed);
+        if (members is not null)
+        {
+            var dids = members.Select(GroupRecords.MemberDid).ToArray();
+            rows = rows.Where(writer => EF.Parameter(dids).Contains(writer.Did));
+        }
+        var writers = await rows.Select(writer => new { writer.Space, writer.Did, writer.Removed }).ToListAsync(ct);
+        if (writers.Count == 0)
+            return [];
+
+        var accounts = writers.Select(writer => writer.Did).Distinct(StringComparer.Ordinal).ToArray();
+        var takedowns = await repo.GetTakedownsAsync(ct);
+        var roles = await repo.GetGroupRolesAsync(accounts, ct);
+        var listed = (await db.SpaceMembers.AsNoTracking().Where(member => EF.Parameter(names).Contains(member.Space) && EF.Parameter(accounts).Contains(member.Did))
+            .ToListAsync(ct)).ToDictionary(member => (member.Space, member.Did), member => member.Write);
+
+        var changes = new List<(SpaceAuthority Row, string Writer, bool Returns)>();
+        foreach (var writer in writers)
+        {
+            var (row, policy) = spaces[writer.Space];
+            var down = takedowns.Contains((writer.Space, writer.Did));
+            var write = policy.Type switch
+            {
+                Group => GroupAccess(policy, roles[writer.Did]).Write,
+                Member => listed.GetValueOrDefault((writer.Space, writer.Did), policy.PublicWrite),
+                // Only its managing app knows. It let them in before the takedown.
+                Managed => true,
+                _ => false
+            };
+            if (writer.Removed && write && !down)
+                changes.Add((row, writer.Did, true));
+            else if (!writer.Removed && (down || policy.Type == Group && !write))
+                changes.Add((row, writer.Did, false));
+        }
+        return changes;
     }
 
     private async Task<bool> HasMembershipsAsync(CancellationToken ct)
@@ -55,7 +107,7 @@ public sealed partial class SpaceAuthorityRepository
             .ToList();
 
     /// <summary>Lists each of the group's other spaces once in its members space, except the unlisted ones.</summary>
-    private async Task SyncGroupIndexAsync(CancellationToken ct)
+    private async Task SyncGroupIndexAsync(CancellationToken ct, bool importing = false)
     {
         await db.SaveChangesAsync(ct);
         var members = MembersReference();
@@ -64,6 +116,10 @@ public sealed partial class SpaceAuthorityRepository
         if (row is null)
             return;
 
+        // While a group moves here, an indexed space that this host doesn't know may still be on its way.
+        var known = new HashSet<string>(StringComparer.Ordinal);
+        if (importing)
+            known = await db.SpaceAuthorities.Select(item => item.Space).ToHashSetAsync(ct);
         var missing = spaces.Where(item => !item.Policy.Unlisted && SpaceReference.TryParse(item.Row.Space, out var reference) &&
             !SpaceWriterRepository.HoldsGroup(reference)).Select(item => item.Row.Space).ToHashSet(StringComparer.Ordinal);
         var writes = new List<SpaceWrite>();
@@ -71,7 +127,10 @@ public sealed partial class SpaceAuthorityRepository
             record.Collection == GroupRecords.Index).OrderBy(record => record.Rkey).ToListAsync(ct))
         {
             var value = DagCborJson.ToJsonElement(SpaceStar.ReadMap(entry.Content));
-            if (!value.TryGetProperty("space", out var listed) || listed.ValueKind != JsonValueKind.String || !missing.Remove(listed.GetString()!))
+            string? space = null;
+            if (value.TryGetProperty("space", out var listed) && listed.ValueKind == JsonValueKind.String)
+                space = listed.GetString()!;
+            if (space is null || !missing.Remove(space) && (!importing || known.Contains(space)))
                 writes.Add(new(ParseRecordUri(members, (GroupRecords.Index, entry.Rkey)), SpaceWriteAction.Delete));
         }
         foreach (var space in missing.Order(StringComparer.Ordinal))
