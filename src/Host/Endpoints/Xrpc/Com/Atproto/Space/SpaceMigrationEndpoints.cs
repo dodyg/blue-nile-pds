@@ -60,6 +60,7 @@ public static class SpaceMigrationEndpoints
                     throw Error("NotAuthorized", "The OAuth grants must allow creating and updating the space.");
             }
             archive = await SpaceMetaArchive.ReadAsync(reader, reference, ct);
+            SpaceAuthorityEndpoints.RequireSupported(archive.Policy, environment);
         }
         catch (Exception e) when (e is InvalidDataException or CBORException or DagCborEncodingException or JsonException || e is XRPCError { Error: "UnsupportedPolicy" or "InvalidRequest" })
         {

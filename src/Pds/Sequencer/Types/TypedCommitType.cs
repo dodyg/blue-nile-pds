@@ -6,5 +6,6 @@ public enum TypedCommitType
     Handle,
     Identity,
     Account,
-    Tombstone
+    Tombstone,
+    Sync
 }

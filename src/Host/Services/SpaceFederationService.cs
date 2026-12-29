@@ -35,8 +35,16 @@ public sealed class SpaceFederationService(ActorRepositoryProvider actors, Accou
 
         await using var actor = actors.Open(space.Authority);
         var state = await actor.SpaceAuthority.GetAsync(space, writer, ct, exposeDeleted: true);
-        if (!(await authorization.EvaluateAsync(space, state, writer, null, ct)).Write)
+        var allowed = (await authorization.EvaluateAsync(space, state with { TakenDown = false }, writer, null, ct)).Write;
+        if (!allowed || state.TakenDown)
+        {
+            // This write isn't announced again, so it is kept for when they may write. A managing app's no stands by itself.
+            if (allowed || state.Policy.Type != Managed)
+                await actor.SpaceAuthority.HoldWriterAsync(space, writer, revision, digest, state, ct);
+            else
+                await actor.SpaceAuthority.ForgetHeldWriterAsync(space, writer, ct);
             throw new XRPCError(ResponseType.Forbidden, "NotAuthorized", "The repo may not write to this space.");
+        }
 
         await actor.SpaceAuthority.RecordWriterAsync(space, writer, revision, digest, state, ct);
     }
@@ -65,6 +73,7 @@ public sealed class SpaceFederationService(ActorRepositoryProvider actors, Accou
             }
         }
 
+        await actor.SpaceAuthority.RestoreWritersAsync(ct);
         foreach (var pending in await actor.SpaceAuthority.GetDueDeliveriesAsync(Now(), 8, ct))
             await DispatchCallbackAsync(actor.SpaceAuthority, did, pending, ct);
     }

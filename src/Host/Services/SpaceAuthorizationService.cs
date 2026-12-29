@@ -92,11 +92,20 @@ public sealed class SpaceAuthorizationService(ActorRepositoryProvider actors, Ac
         if (space.Authority == member)
             return new(true, true);
 
+        var access = await EvaluatePolicyAsync(space, state, member, client, ct);
+        if (state.TakenDown)
+            return access with { Write = false };
+        return access;
+    }
+
+    private async Task<SpaceAccess> EvaluatePolicyAsync(SpaceReference space, SpaceAuthorityView state, string? member, string? client, CancellationToken ct)
+    {
         var policy = state.Policy;
         return policy.Type switch
         {
             Member => new(policy.PublicRead || state.MemberRead == true,
                 member is not null && (state.MemberWrite ?? policy.PublicWrite)),
+            Group => new(policy.PublicRead || state.MemberRead == true, state.MemberWrite == true),
             Managed => await CheckManagedAccessAsync(space, policy.ManagingApp!, member, client, ct),
             _ => new(false, false)
         };

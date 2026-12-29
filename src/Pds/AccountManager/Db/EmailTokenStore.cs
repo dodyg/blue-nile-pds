@@ -70,6 +70,17 @@ public class EmailTokenStore
         }
     }
 
+    /// <summary>Checks a token and uses it up. Of two requests with the same one, only the first succeeds.</summary>
+    public async Task ConsumeTokenAsync(string did, string token, EmailToken.EmailTokenPurpose purpose)
+    {
+        await AssertValidTokenAsync(did, token, purpose);
+        token = Normalize(token);
+        if (await _db.EmailTokens.Where(x => x.Did == did && x.Token == token && x.Purpose == purpose).ExecuteDeleteAsync() == 0)
+        {
+            throw new XRPCError(new InvalidRequestErrorDetail("InvalidToken", "Token is invalid."));
+        }
+    }
+
     public async Task<string> GetDidByTokenAsync(string token, EmailToken.EmailTokenPurpose purpose)
     {
         token = Normalize(token);

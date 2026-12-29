@@ -2,6 +2,10 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using BlueNilePds.Host.Tests.Infrastructure;
+using BlueNilePds.Pds.AccountManager.Db;
+using BlueNilePds.Pds.Sequencer;
+using BlueNilePds.Pds.Sequencer.Types;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace BlueNilePds.Host.Tests;
 
@@ -117,6 +121,34 @@ public class AdminLifecycleTests
         var response = await Client.SendAsync(request);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    [Test]
+    public async Task ChangingAnAccountsStatus_TellsTheFirehose()
+    {
+        var account = await AccountHelper.CreateAccountAsync(Client, handle: UniqueHandle(), email: UniqueEmail());
+        await using var scope = Factory.Services.CreateAsyncScope();
+        var sequencer = scope.ServiceProvider.GetRequiredService<SequencerRepository>();
+        foreach (var (field, applied, active, status) in new[]
+        {
+            ("takedown", true, false, AccountStore.AccountStatus.Takendown), ("takedown", false, true, AccountStore.AccountStatus.Active),
+            ("deactivated", true, false, AccountStore.AccountStatus.Deactivated), ("deactivated", false, true, AccountStore.AccountStatus.Active)
+        })
+        {
+            var before = await sequencer.CurrentAsync();
+            var body = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["subject"] = new Dictionary<string, object?> { ["$type"] = "com.atproto.admin.repoRef", ["did"] = account.Did },
+                [field] = new { applied }
+            });
+            await Assert.That((await Client.SendAsync(CreateAdminRequest("POST", "/xrpc/com.atproto.admin.updateSubjectStatus", body))).StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+            var sent = (await sequencer.GetRangeAsync(before, null, null, null)).OfType<TypedAccountEvt>().Single(item => item.Evt.Did == account.Did).Evt;
+            await Assert.That(sent.Active).IsEqualTo(active);
+            await Assert.That(sent.Status ?? AccountStore.AccountStatus.Active).IsEqualTo(status);
+            var synced = (await sequencer.GetRangeAsync(before, null, null, null)).OfType<TypedSyncEvt>().Count(item => item.Evt.Did == account.Did);
+            await Assert.That(synced).IsEqualTo(field == "deactivated" && !applied ? 1 : 0);
+        }
     }
 
     [Test]

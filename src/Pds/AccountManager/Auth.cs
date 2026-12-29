@@ -109,7 +109,7 @@ public class Auth
             return false;
         }
 
-        await _accountDb.RefreshTokens.AddAsync(new RefreshToken
+        var added = _accountDb.RefreshTokens.Add(new RefreshToken
         {
             Id = token.Jti,
             Did = token.Sub,
@@ -117,32 +117,34 @@ public class Auth
             ExpiresAt = DateTimeOffset.FromUnixTimeSeconds(token.Exp).UtcDateTime
         });
 
-        await _accountDb.SaveChangesAsync();
-        return true;
+        try
+        {
+            await _accountDb.SaveChangesAsync();
+            return true;
+        }
+        catch (DbUpdateException)
+        {
+            added.State = EntityState.Detached;
+            if (await _accountDb.RefreshTokens.AnyAsync(t => t.Id == token.Jti))
+            {
+                return false;
+            }
+            throw;
+        }
     }
 
     public async Task DeleteExpiredRefreshTokensAsync(string did, DateTimeOffset now)
     {
         var nowUtc = now.UtcDateTime;
-        var expired = await _accountDb.RefreshTokens.Where(t => t.Did == did && t.ExpiresAt <= nowUtc).ToListAsync();
-        _accountDb.RefreshTokens.RemoveRange(expired);
-        await _accountDb.SaveChangesAsync();
+        await _accountDb.RefreshTokens.Where(t => t.Did == did && t.ExpiresAt <= nowUtc).ExecuteDeleteAsync();
     }
 
-    public async Task AddRefreshGracePeriodAsync(string jti, DateTimeOffset expiresAt, string nextId)
+    /// <summary>Returns false when the token is gone or already has another next id.</summary>
+    public async Task<bool> AddRefreshGracePeriodAsync(string jti, DateTimeOffset expiresAt, string nextId)
     {
-        var tokenMatch = await _accountDb.RefreshTokens.Where(x => x.Id == jti && (x.NextId == null || x.NextId == nextId))
-            .SingleOrDefaultAsync();
-        if (tokenMatch != null)
-        {
-            tokenMatch.ExpiresAt = expiresAt.UtcDateTime;
-            tokenMatch.NextId = nextId;
-            var res = await _accountDb.SaveChangesAsync();
-            if (res == 0)
-            {
-                throw new Exception("Failed to update refresh token");
-            }
-        }
+        var expires = expiresAt.UtcDateTime;
+        return await _accountDb.RefreshTokens.Where(x => x.Id == jti && (x.NextId == null || x.NextId == nextId))
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.ExpiresAt, expires).SetProperty(x => x.NextId, nextId)) > 0;
     }
 
     public async Task<RefreshToken?> GetRefreshTokenAsync(string id)
@@ -152,18 +154,37 @@ public class Auth
 
     public async Task<(string AccessJwt, string RefreshJwt)?> RotateRefreshTokenAsync(string id, string jwtKey, string serviceDid)
     {
-        var token = await GetRefreshTokenAsync(id);
+        // One transaction, so that a password change or a revocation either comes first or ends the new token too.
+        await using var transaction = await _accountDb.Database.BeginTransactionAsync();
+        var token = await _accountDb.RefreshTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id);
         if (token == null) return null;
+
+        // An app password allows less than the account's own, and nothing once it's revoked.
+        var scope = ACCESS_TOKEN_SCOPE;
+        if (token.AppPasswordName != null)
+        {
+            var appPassword = await _accountDb.AppPasswords.AsNoTracking().FirstOrDefaultAsync(p => p.Did == token.Did && p.Name == token.AppPasswordName);
+            if (appPassword == null)
+            {
+                return null;
+            }
+
+            scope = AuthScopes.AppPass;
+            if (appPassword.Privileged)
+            {
+                scope = AuthScopes.AppPassPrivileged;
+            }
+        }
 
         var now = DateTime.UtcNow;
 
         // take the chance to tidy all of a user's expired tokens
-        // does not need to be transactional since this is just best-effort
         await DeleteExpiredRefreshTokensAsync(token.Did, new DateTimeOffset(now));
 
         // Shorten the refresh token lifespan down from its
         // original expiration time to its revocation grace period.
-        var prevExpiresAt = token.ExpiresAt;
+        // SQLite forgets that the time is UTC, and it would be taken for local time below.
+        var prevExpiresAt = DateTime.SpecifyKind(token.ExpiresAt, DateTimeKind.Utc);
         var refreshGrace = TimeSpan.FromHours(2);
         var graceExpiresAt = now.Add(refreshGrace);
 
@@ -177,26 +198,19 @@ public class Auth
         // Determine the next refresh token id: upon refresh token
         // reuse you always receive a refresh token with the same id.
         var nextId = token.NextId ?? GetRefreshTokenId();
-
-        var tokens = CreateTokens(token.Did, jwtKey, serviceDid, ACCESS_TOKEN_SCOPE, nextId);
-        var refreshPayload = DecodeRefreshTokenUnsafe(tokens.RefreshToken, jwtKey);
-
-        try
+        if (!await AddRefreshGracePeriodAsync(id, new DateTimeOffset(expiresAt), nextId))
         {
-            await AddRefreshGracePeriodAsync(id, new DateTimeOffset(expiresAt), nextId);
-            var stored = await StoreRefreshTokenAsync(refreshPayload, token.AppPasswordName);
-            if (!stored)
+            // A concurrent refresh chose the next id first, or the token was revoked.
+            nextId = await _accountDb.RefreshTokens.Where(t => t.Id == id).Select(t => t.NextId).FirstOrDefaultAsync();
+            if (nextId == null)
             {
-                // Concurrent refresh — retry
-                return await RotateRefreshTokenAsync(id, jwtKey, serviceDid);
+                return null;
             }
         }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Refresh token rotation failed for {Id}, retrying", id);
-            return await RotateRefreshTokenAsync(id, jwtKey, serviceDid);
-        }
 
+        var tokens = CreateTokens(token.Did, jwtKey, serviceDid, scope, nextId);
+        await StoreRefreshTokenAsync(DecodeRefreshTokenUnsafe(tokens.RefreshToken, jwtKey), token.AppPasswordName);
+        await transaction.CommitAsync();
         return (tokens.AccessToken, tokens.RefreshToken);
     }
 
@@ -208,8 +222,7 @@ public class Auth
 
     public async Task<bool> RevokeRefreshTokensByDidAsync(string did)
     {
-        _accountDb.RefreshTokens.RemoveRange(_accountDb.RefreshTokens.Where(t => t.Did == did));
-        return await _accountDb.SaveChangesAsync() > 0;
+        return await _accountDb.RefreshTokens.Where(t => t.Did == did).ExecuteDeleteAsync() > 0;
     }
 
     public async Task<bool> RevokeAppPasswordRefreshTokenAsync(string did, string appPassword)

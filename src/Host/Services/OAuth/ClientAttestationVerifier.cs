@@ -10,7 +10,7 @@ public sealed class ClientAttestationVerifier(PublicMetadataClient metadata, Acc
 {
     public const string TokenType = "atproto-client-attestation+jwt";
     private const int MetadataLimit = 64 * 1024;
-    private static readonly string[] Algorithms = ["ES256", "ES384", "ES512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
+    internal static readonly string[] Algorithms = ["ES256", "ES384", "ES512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"];
 
     public async Task<string?> VerifyAsync(string token, SpaceReference space, CancellationToken cancellationToken = default)
     {
@@ -69,7 +69,7 @@ public sealed class ClientAttestationVerifier(PublicMetadataClient metadata, Acc
         }
     }
 
-    private async Task<JsonWebKey?> ResolveKeyAsync(Uri uri, string clientId, string kid, string algorithm,
+    internal async Task<JsonWebKey?> ResolveKeyAsync(Uri uri, string clientId, string kid, string algorithm,
         CancellationToken cancellationToken)
     {
         using var document = JsonDocument.Parse(await metadata.GetAsync(uri, MetadataLimit, cancellationToken));

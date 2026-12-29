@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using BlueNilePds.Core.Common;
 using BlueNilePds.Core.CommonWeb.Spaces;
+using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Middleware;
 using BlueNilePds.Host.Services;
 using BlueNilePds.Pds.ActorStore;
@@ -30,14 +31,14 @@ public static class SpaceAuthorityEndpoints
     }
 
     private static async Task<IResult> CreateAsync(SpaceWireJson.CreateSpace input, HttpContext context,
-        ActorRepositoryProvider actors, CancellationToken ct)
+        ActorRepositoryProvider actors, ServerEnvironment environment, CancellationToken ct)
     {
         var auth = context.GetAuthOutput().AccessCredentials;
         var space = Parse($"at:space/{auth.Did}/{input.SpaceType}/{input.Skey ?? TID.NextStr()}");
         RequireManagement(auth, space, SpaceManagement.Create);
-        var policy = AuthorityPolicy.Parse(input.Policy);
+        var policy = ParsePolicy(input.Policy, environment);
         await using var actor = actors.Open(auth.Did);
-        await actor.SpaceAuthority.CreateAsync(space, policy, ct);
+        await actor.SpaceAuthority.CreateAsync(space, policy, ct, auth.Member?.Did);
         return Results.Json(new { space = space.ToString() });
     }
 
@@ -54,14 +55,14 @@ public static class SpaceAuthorityEndpoints
     }
 
     private static async Task<IResult> UpdateAsync(SpaceWireJson.SpacePolicy input, HttpContext context,
-        ActorRepositoryProvider actors, CancellationToken ct)
+        ActorRepositoryProvider actors, ServerEnvironment environment, CancellationToken ct)
     {
         var auth = context.GetAuthOutput().AccessCredentials;
         var space = Parse(input.Space);
         RequireManagement(auth, space, SpaceManagement.Update);
-        var policy = AuthorityPolicy.Parse(input.Policy);
+        var policy = ParsePolicy(input.Policy, environment);
         await using var actor = actors.Open(auth.Did);
-        await actor.SpaceAuthority.UpdateAsync(space, policy, ct);
+        await actor.SpaceAuthority.UpdateAsync(space, policy, ct, auth.Member?.Did);
         return Results.Ok();
     }
 
@@ -72,7 +73,7 @@ public static class SpaceAuthorityEndpoints
         var space = Parse(input.Space);
         RequireManagement(auth, space, SpaceManagement.Delete);
         await using var actor = actors.Open(auth.Did);
-        await actor.SpaceAuthority.DeleteAsync(space, ct);
+        await actor.SpaceAuthority.DeleteAsync(space, ct, auth.Member?.Did);
         return Results.Ok();
     }
 
@@ -86,7 +87,7 @@ public static class SpaceAuthorityEndpoints
             throw Error("InvalidRequest", "Expected a writer DID.");
 
         await using var actor = actors.Open(auth.Did);
-        await actor.SpaceAuthority.RemoveWriterAsync(space, input.Repo, ct);
+        await actor.SpaceAuthority.RemoveWriterAsync(space, input.Repo, ct, auth.Member?.Did);
         return Results.Ok();
     }
 
@@ -101,12 +102,31 @@ public static class SpaceAuthorityEndpoints
             throw Error("InvalidCursor", "Invalid space cursor.");
 
         var auth = await SpaceMigrationEndpoints.RecoveryAccountAsync(context, verifier);
-        if (auth.IsOAuth && !auth.SpaceGrants.Any(scope => SpacePermission.Parse(scope)?.AllowsListing(auth.Did, spaceDid, spaceType) == true))
+        if (auth.IsOAuth && !auth.SpaceGrants.Any(scope => SpacePermission.Parse(scope)?.AllowsListing(auth.Did, spaceDid, spaceType, auth.Member is not null) == true))
             throw Error("NotAuthorized", "The OAuth grant does not allow the requested listing filters.");
 
         await using var actor = actors.Open(auth.Did);
         var spaces = await actor.SpaceAuthority.ListSpacesAsync(spaceDid, spaceType, cursor, limit, ct);
-        return Results.Json(new SpacesOutput(spaces, spaces.Count == limit ? spaces[^1].Space : null), SpaceWireJson.Options);
+        var next = spaces.Count == limit ? spaces[^1].Space : null;
+        if (auth.Member is { } member)
+        {
+            // The cursor names a space, so it may only be one that they can see.
+            var grants = auth.SpaceGrants.Select(SpacePermission.Parse).OfType<SpacePermission>().ToArray();
+            var visible = new List<SpaceListing>();
+            while (true)
+            {
+                visible.AddRange(spaces.Where(item => SpaceReference.TryParse(item.Space, out var space) && member.MayReadOwn(space) &&
+                    grants.Any(grant => grant.AllowsAction(auth.Did, space, SpaceAction.ReadSelf))));
+                if (visible.Count >= limit || next is null)
+                    break;
+                spaces = await actor.SpaceAuthority.ListSpacesAsync(spaceDid, spaceType, next, limit, ct);
+                next = spaces.Count == limit ? spaces[^1].Space : null;
+            }
+
+            spaces = visible.Take(limit).ToList();
+            next = visible.Count >= limit ? spaces[^1].Space : null;
+        }
+        return Results.Json(new SpacesOutput(spaces, next), SpaceWireJson.Options);
     }
 
     private static async Task<IResult> ListMembersAsync(string space, HttpContext context, ActorRepositoryProvider actors,
@@ -138,7 +158,7 @@ public static class SpaceAuthorityEndpoints
 
         await using var actor = actors.Open(auth.Did);
         await actor.SpaceAuthority.UpdateMembersAsync(space,
-            input.Members.Select(member => new SpaceMemberChange(member!.Did!, member.Read, member.Write)).ToArray(), ct);
+            input.Members.Select(member => new SpaceMemberChange(member!.Did!, member.Read, member.Write)).ToArray(), ct, auth.Member?.Did);
         return Results.Ok();
     }
 
@@ -153,7 +173,7 @@ public static class SpaceAuthorityEndpoints
 
         await using var actor = actors.Open(auth.Did);
         await actor.SpaceAuthority.UpdateMembersAsync(space,
-            input.Dids.Select(did => new SpaceMemberChange(did!, null, null)).ToArray(), ct);
+            input.Dids.Select(did => new SpaceMemberChange(did!, null, null)).ToArray(), ct, auth.Member?.Did);
         return Results.Ok();
     }
 
@@ -176,6 +196,19 @@ public static class SpaceAuthorityEndpoints
             input.ClientAttestation, input.Notify, ct), SpaceWireJson.Options);
     }
 
+    private static AuthorityPolicy ParsePolicy(JsonElement value, ServerEnvironment environment)
+    {
+        var policy = AuthorityPolicy.Parse(value);
+        RequireSupported(policy, environment);
+        return policy;
+    }
+
+    internal static void RequireSupported(AuthorityPolicy policy, ServerEnvironment environment)
+    {
+        if (policy.Type == Group && !environment.PDS_GROUPS_ENABLED)
+            throw Error("UnsupportedPolicy", "This server does not host groups.");
+    }
+
     private static SpaceReference Parse(string? space) => SpaceReference.TryParse(space, out var reference)
         ? reference : throw Error("InvalidRequest", "Expected a space reference.");
 
@@ -195,6 +228,8 @@ public static class SpaceAuthorityEndpoints
     {
         if (auth.IsOAuth && !auth.SpaceGrants.Any(scope => SpacePermission.Parse(scope)?.AllowsAction(auth.Did, space, action) == true))
             throw Error("NotAuthorized", "The OAuth grant does not allow this space operation.");
+        if (auth.Member?.MayRead(space) == false)
+            throw GroupMember.Refuse("Forbidden", "Your roles don't let you read this space.");
     }
 
     private static void RequireManagement(AuthVerifier.AccessCredentials auth, SpaceReference space, SpaceManagement operation)

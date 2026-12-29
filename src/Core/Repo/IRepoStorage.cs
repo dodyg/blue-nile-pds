@@ -43,6 +43,7 @@ public interface IBlobStore
     public Task<Stream> GetStreamAsync(Cid cid);
 
     public Task<Stream> GetTempStreamAsync(string key);
+    public Task DeleteTempAsync(string key);
 
     public Task DeleteAsync(Cid cid);
     public Task DeleteManyAsync(Cid[] cid);

@@ -10,4 +10,8 @@ public record IdentityConfig
     public string? EntrywayPlcRotationKey { get; init; }
     public required List<string> ServiceHandleDomains { get; init; }
     public bool EnableDidDocWithSession { get; init; }
+
+    // The rotation keys of an account hosted here, highest priority first.
+    public string[] RotationKeys(string ownKey) =>
+        new[] { EntrywayPlcRotationKey, RecoveryDidKey, ownKey }.OfType<string>().Where(key => key.Length > 0).Distinct().ToArray();
 }

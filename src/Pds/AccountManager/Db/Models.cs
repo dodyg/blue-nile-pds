@@ -65,6 +65,16 @@ public class AuthorizationRequest
     [StringLength(2048)] public string? Did { get; set; }
     [StringLength(2048)] public required string Parameters { get; set; }
     public required DateTime ExpiresAt { get; set; }
+    [StringLength(2048)] public required string ClientId { get; set; }
+    /// <summary>The key a confidential client signed in with, which it has to keep using. Null for a public client.</summary>
+    [StringLength(2048)] public string? ClientKey { get; set; }
+    [StringLength(2048)] public required string DpopKey { get; set; }
+    /// <summary>The person who approved, when that isn't the account itself.</summary>
+    [StringLength(2048)] public string? MemberDid { get; set; }
+    [StringLength(2048)] public string? MemberTicket { get; set; }
+    [StringLength(2048)] public string? CodeHash { get; set; }
+    public DateTime? CodeExpiresAt { get; set; }
+    [StringLength(2048)] public string? TokenId { get; set; }
 }
 
 [Table(TableName)]
@@ -89,6 +99,14 @@ public class Token
     [StringLength(2048)] public required string TokenHash { get; set; }
     public required DateTime CreatedAt { get; set; }
     public required DateTime ExpiresAt { get; set; }
+    [StringLength(2048)] public required string ClientId { get; set; }
+    [StringLength(2048)] public string? ClientKey { get; set; }
+    [StringLength(2048)] public required string DpopKey { get; set; }
+    /// <summary>The person this session acts for, when that isn't the account itself.</summary>
+    [StringLength(2048)] public string? MemberDid { get; set; }
+    public required string Scope { get; set; }
+    /// <summary>The scope's permissions outside spaces, with its permission sets read.</summary>
+    public required string Permissions { get; set; }
 }
 
 [Table(TableName)]
@@ -111,6 +129,7 @@ public class UsedRefreshToken
     [Key,StringLength(2048)] public required string Id { get; set; }
     [StringLength(2048)] public required string Did { get; set; }
     public required DateTime UsedAt { get; set; }
+    [StringLength(2048)] public required string TokenId { get; set; }
 }
 
 [Table(TableName)]

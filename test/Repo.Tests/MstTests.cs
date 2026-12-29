@@ -193,4 +193,55 @@ public class MstTests
         await Assert.That(leaves.Count).IsGreaterThanOrEqualTo(1);
         await Assert.That(leaves[0].Key).IsEqualTo(key);
     }
+
+    [Test]
+    public async Task AllNodesAsync_AWholeTree_GivesWhatTheWalkGives()
+    {
+        var mst = MST.MST.Create(CreateStorage(), []);
+        for (var index = 0; index < 200; index++)
+            mst = await mst.AddAsync($"app.example.note/{index:D4}", Cid.Create("value"));
+        var walked = new List<INodeEntry>();
+        await foreach (var node in mst.WalkAsync())
+            walked.Add(node);
+        var trees = walked.OfType<MST.MST>().Count();
+
+        await Assert.That((await mst.AllNodesAsync(trees)).SequenceEqual(walked)).IsTrue();
+        await Assert.That(async () => await mst.AllNodesAsync(trees - 1)).Throws<RepoException>();
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        await Assert.That(async () => await mst.AllNodesAsync(trees, cancelled.Token)).Throws<OperationCanceledException>();
+    }
+
+    [Test]
+    [Timeout(10_000)]
+    public async Task AllNodesAsync_ATreeThatIsNone_IsRefused(CancellationToken cancellationToken)
+    {
+        var storage = CreateStorage();
+        var empty = await StoreAsync(null);
+        var twice = await StoreAsync(empty, (KeyAbove("m", 0), empty));
+        await Assert.That(async () => await MST.MST.Load(storage, twice).AllNodesAsync(cancellationToken: cancellationToken)).Throws<RepoException>().WithMessageContaining("more than once");
+
+        var late = await StoreAsync(null, (KeyAbove("z", -1), null));
+        var unordered = await StoreAsync(late, (KeyAbove("m", 0), null));
+        await Assert.That(async () => await MST.MST.Load(storage, unordered).AllNodesAsync(cancellationToken: cancellationToken)).Throws<RepoException>().WithMessageContaining("out of order");
+
+        var deep = empty;
+        for (var depth = 0; depth < 200; depth++)
+            deep = await StoreAsync(deep);
+        await Assert.That(async () => await MST.MST.Load(storage, deep).AllNodesAsync(cancellationToken: cancellationToken)).Throws<RepoException>().WithMessageContaining("too many");
+
+        async Task<Cid> StoreAsync(Cid? left, params (string Key, Cid? Tree)[] entries)
+        {
+            var block = CborBlock.Encode(new NodeData
+            {
+                Left = left,
+                Entries = entries.Select(entry => new TreeEntry { Key = System.Text.Encoding.ASCII.GetBytes(entry.Key), Value = Cid.Create("value"), Tree = entry.Tree }).ToList()
+            });
+            await storage.PutBlockAsync(block.Cid, block.Bytes, "");
+            return block.Cid;
+        }
+
+        static string KeyAbove(string name, int layer) => Enumerable.Range(0, int.MaxValue).Select(index => $"app.example.note/{name}{index}")
+            .First(key => MST.Util.LeadingZerosOnHash(System.Text.Encoding.ASCII.GetBytes(key)) > layer);
+    }
 }

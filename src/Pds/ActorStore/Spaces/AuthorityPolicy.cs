@@ -4,14 +4,30 @@ using BlueNilePds.Pds.Xrpc;
 
 namespace BlueNilePds.Pds.ActorStore.Spaces;
 
+public sealed record GroupGrant(string Role, bool Read, bool Write, string[] Permissions);
+
 public sealed record AuthorityPolicy(string Type, JsonElement Value, bool PublishPolicy, bool PublishMembers,
-    bool PublicRead, bool PublicWrite, string[]? AllowedApps, string? ManagingApp)
+    bool PublicRead, bool PublicWrite, string[]? AllowedApps, string? ManagingApp, GroupGrant[] Grants, bool Unlisted)
 {
+    public const string Group = "org.atgrp.policy";
     public const string Personal = "com.atproto.personalspace.policy";
     public const string Member = "com.atproto.memberspace.policy";
     public const string Managed = "com.atproto.managedspace.policy";
 
     public static AuthorityPolicy Parse(JsonElement value)
+    {
+        try
+        {
+            return Read(value);
+        }
+        catch (InvalidOperationException)
+        {
+            // Half of a surrogate pair is valid JSON, and can't be read as text.
+            throw Error("InvalidRequest", "The space policy holds text that isn't valid Unicode.");
+        }
+    }
+
+    private static AuthorityPolicy Read(JsonElement value)
     {
         if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("$type", out var discriminator) ||
             discriminator.ValueKind != JsonValueKind.String)
@@ -25,6 +41,8 @@ public sealed record AuthorityPolicy(string Type, JsonElement Value, bool Publis
         var publicWrite = false;
         string[]? allowedApps = null;
         string? managingApp = null;
+        GroupGrant[] grants = [];
+        var unlisted = false;
         switch (type)
         {
             case Personal:
@@ -51,11 +69,45 @@ public sealed record AuthorityPolicy(string Type, JsonElement Value, bool Publis
                 policy["managingApp"] = managingApp = app.GetString();
                 policy["publishPolicy"] = publishPolicy = ReadFlag(value, "publishPolicy");
                 break;
+            case Group:
+                policy["publicRead"] = publicRead = ReadFlag(value, "publicRead");
+                policy["unlisted"] = unlisted = ReadFlag(value, "unlisted");
+                (grants, policy["grants"]) = ReadGrants(value);
+                publishPolicy = true;
+                break;
             default:
                 throw Error("UnsupportedPolicy", "Unsupported space policy.");
         }
         return new AuthorityPolicy(type, JsonSerializer.SerializeToElement(policy), publishPolicy, publishMembers,
-            publicRead, publicWrite, allowedApps, managingApp);
+            publicRead, publicWrite, allowedApps, managingApp, grants, unlisted);
+    }
+
+    private static (GroupGrant[] Grants, object Value) ReadGrants(JsonElement value)
+    {
+        if (!value.TryGetProperty("grants", out var items) || items.ValueKind != JsonValueKind.Array || items.GetArrayLength() > 100)
+            throw Error("InvalidRequest", "Expected up to 100 grants.");
+
+        var grants = new List<GroupGrant>();
+        var normalized = new List<Dictionary<string, object>>();
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("role", out var role) ||
+                role.ValueKind != JsonValueKind.String || !GroupRecords.IsRoleId(role.GetString()!) ||
+                grants.Any(grant => grant.Role == role.GetString()))
+                throw Error("InvalidRequest", "Each grant must name a different role.");
+
+            string[] held = [];
+            if (item.TryGetProperty("permissions", out var permissions))
+                held = GroupRecords.ReadStrings(permissions, "permissions", 2000);
+            var grant = new GroupGrant(role.GetString()!, ReadFlag(item, "read"), ReadFlag(item, "write"), held);
+            var entry = new Dictionary<string, object> { ["role"] = grant.Role, ["read"] = grant.Read, ["write"] = grant.Write };
+            if (held.Length > 0)
+                entry["permissions"] = held;
+
+            grants.Add(grant);
+            normalized.Add(entry);
+        }
+        return ([.. grants], normalized);
     }
 
     public static bool TryParseService(string value, out string did, out string service)

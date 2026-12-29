@@ -23,10 +23,10 @@ public class OAuthTests
     }
 
     [Test]
-    public async Task Consent_NoAuth_ReturnsAuthError()
+    public async Task Consent_WithoutARequest_ReturnsError()
     {
         var response = await Client.PostAsync("/oauth/authorize/consent", null);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
     }
 
     [Test]

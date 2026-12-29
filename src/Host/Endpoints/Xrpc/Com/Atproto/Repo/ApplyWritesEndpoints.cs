@@ -83,15 +83,19 @@ public static class ApplyWritesEndpoints
         var did = await CheckAccountAsync(context, tx.Repo, accountRepository);
         var uri = ATUri.Create(did, tx.Collection, tx.Rkey);
 
+        // Held until the write is done, so that another one can't change whether the record exists.
+        using var repoLock = await actorRepositoryProvider.LockRepoAsync(did, context.RequestAborted);
         await using var actorStore = actorRepositoryProvider.Open(did);
         var current = await actorStore.Record.GetRecordAsync(uri, null, true);
         var isUpdate = current != null;
+        if (!isUpdate && tx.SwapRecord != null)
+            throw new XRPCError(new InvalidRequestErrorDetail("InvalidSwap", "Bad swap"));
 
         IApplyWritesInputWrites write = isUpdate
             ? new ApplyWritesUpdate { Collection = tx.Collection, Rkey = tx.Rkey, Value = tx.Record }
             : new ApplyWritesCreate { Collection = tx.Collection, Rkey = tx.Rkey, Value = tx.Record };
 
-        var (commit, writeArr) = await HandleAsync(context, tx.Repo, tx.Validate, tx.SwapCommit, tx.SwapRecord, [write], accountRepository, actorRepositoryProvider, sequencer, writeSnapshotCache, logger, env);
+        var (commit, writeArr) = await HandleAsync(context, tx.Repo, tx.Validate, tx.SwapCommit, tx.SwapRecord, [write], accountRepository, actorRepositoryProvider, sequencer, writeSnapshotCache, logger, env, locked: true);
         var commitMeta = new DefsCommitMeta { Cid = commit.Cid.ToString(), Rev = commit.Rev };
 
         if (isUpdate)
@@ -152,7 +156,7 @@ public static class ApplyWritesEndpoints
         return Results.Ok(new CreateRecordOutput
         {
             Uri = write.Uri,
-            Cid = commit.Cid.ToString(),
+            Cid = write.Cid.ToString(),
             Commit = new DefsCommitMeta { Cid = commit.Cid.ToString(), Rev = commit.Rev },
             ValidationStatus = write.ValidationStatus.ToString()
         });
@@ -188,6 +192,8 @@ public static class ApplyWritesEndpoints
             throw new XRPCError(new InvalidRequestErrorDetail($"Could not find repo: {repo}"));
         if (account.DeactivatedAt != null)
             throw new XRPCError(new InvalidRequestErrorDetail("Account is deactivated."));
+        if (account.SuspendedAt != null)
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountSuspended", "Account has been suspended"));
 
         var did = account.Did;
         if (did != auth.AccessCredentials.Did)
@@ -208,11 +214,25 @@ public static class ApplyWritesEndpoints
         SequencerRepository sequencer,
         WriteSnapshotCache writeSnapshotCache,
         ILogger<Program> logger,
-        ServerEnvironment env)
+        ServerEnvironment env,
+        bool locked = false)
     {
         var did = await CheckAccountAsync(context, repo, accountRepository);
         if (writeOps == null || writeOps.Count > 200)
             throw new XRPCError(new InvalidRequestErrorDetail("Invalid writes."));
+
+        var auth = context.GetAuthOutput().AccessCredentials;
+        foreach (var write in writeOps)
+        {
+            var (collection, action) = write switch
+            {
+                ApplyWritesCreate create => (create.Collection, "create"),
+                ApplyWritesUpdate update => (update.Collection, "update"),
+                ApplyWritesDelete delete => (delete.Collection, "delete"),
+                _ => throw new XRPCError(new InvalidRequestErrorDetail("Action not supported."))
+            };
+            OAuthAccess.RequireRepo(auth, collection ?? "", action);
+        }
 
         var writes = new List<IPreparedWrite>();
         foreach (var write in writeOps)
@@ -257,7 +277,28 @@ public static class ApplyWritesEndpoints
 
         Cid? swapCommitCid = swapCommit != null ? Cid.FromString(swapCommit) : null;
         var writeArr = writes.ToArray();
+        IDisposable? acquired = null;
+        if (!locked)
+            acquired = await actorRepositoryProvider.LockRepoAsync(did, context.RequestAborted);
+        using var repoLock = acquired;
+        // The account may have been closed while this write waited its turn.
+        await CheckAccountAsync(context, repo, accountRepository);
         await using var db = actorRepositoryProvider.Open(did);
+        if (auth.Member is { } approver)
+        {
+            // Their roles may have changed while this write waited its turn.
+            var member = await db.Spaces.RequireGroupMemberAsync(approver.Did, null, context.RequestAborted);
+            foreach (var write in writeOps)
+            {
+                switch (write)
+                {
+                    case ApplyWritesCreate create: OAuthAccess.RequireRepo(member, create.Collection ?? "", "create"); break;
+                    case ApplyWritesUpdate update: OAuthAccess.RequireRepo(member, update.Collection ?? "", "update"); break;
+                    case ApplyWritesDelete delete: OAuthAccess.RequireRepo(member, delete.Collection ?? "", "delete"); break;
+                }
+            }
+        }
+
         CommitData commit;
         try
         {

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BlueNilePds.Pds.AccountManager;
+using BlueNilePds.Pds.AccountManager.Db;
 using BlueNilePds.Pds.ActorStore;
 using BlueNilePds.Pds.ActorStore.Repo;
 using AfricaBsky;
@@ -21,7 +22,7 @@ public static class SetAccountProfileEndpoints
     public static RouteGroupBuilder MapSetAccountProfileEndpoints(this RouteGroupBuilder group)
     {
         group.MapPost("africa.bsky.setAccountProfile", HandleAsync)
-            .WithMetadata(new AccessStandardAttribute())
+            .WithMetadata(new AccessStandardAttribute(true, true, true))
             .RequireRateLimiting("repo-write");
         return group;
     }
@@ -40,6 +41,9 @@ public static class SetAccountProfileEndpoints
 
         var uri = ATUri.Create(did, Collection, RecordKey);
 
+        using var repoLock = await actorRepositoryProvider.LockRepoAsync(did, context.RequestAborted);
+        if (await accountRepository.GetAccountStatusAsync(did) != AccountStore.AccountStatus.Active)
+            throw new XRPCError(new InvalidRequestErrorDetail("Account is not active."));
         await using var actorStore = actorRepositoryProvider.Open(did);
         var current = await actorStore.Record.GetRecordAsync(uri, null, true);
 

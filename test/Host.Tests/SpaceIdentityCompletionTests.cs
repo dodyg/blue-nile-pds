@@ -29,8 +29,8 @@ public class SpaceIdentityCompletionTests
     private static readonly TestWebAppFactory Factory = new();
     private static readonly TestLexicons Lexicons = new();
     private static readonly Lazy<Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program>> OAuthFactory =
-        new(() => new TestWebAppFactory().WithWebHostBuilder(builder =>
-            builder.ConfigureTestServices(services => services.AddSingleton<ILexiconDocumentResolver>(Lexicons))));
+        new(() => Apps.Attach(new TestWebAppFactory(), services => services.AddSingleton<ILexiconDocumentResolver>(Lexicons)));
+    private static readonly AppDirectory Apps = new();
 
     [Test]
     public async Task ExistingAccountEnrollmentAndRotationPreserveThePublishedKeyUntilCutover()
@@ -86,48 +86,22 @@ public class SpaceIdentityCompletionTests
     [Test]
     public async Task PermissionSetGrantsAreScopedAndSnapshottedUntilRefresh()
     {
-        using var client = OAuthFactory.Value.CreateClient();
-        var account = await CreateAccountAsync(client);
-        const string verifier = "spaces-test-verifier";
-        var challenge = Base64Url.EncodeToString(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        const string id = "https://calendar.example/client.json";
         const string scope = "atproto include:com.example.calendarPermissions";
-        var requestUrl = "/oauth/authorize?client_id=calendar&redirect_uri=https%3A%2F%2Fapp.example%2Fcb" +
-            "&response_type=code&code_challenge=" + challenge + "&scope=" + Uri.EscapeDataString(scope);
-
-        using var authorization = await client.GetAsync(requestUrl);
-        authorization.EnsureSuccessStatusCode();
-        var auth = await AuthTestHelper.ReadJsonAsync(authorization);
-        await Assert.That(auth.GetProperty("permission_sets")[0].GetProperty("title").GetString()).IsEqualTo("Calendar");
-        await Assert.That(auth.GetProperty("space_permissions").GetArrayLength()).IsEqualTo(1);
-
-        using var consent = new HttpRequestMessage(HttpMethod.Post, "/oauth/authorize/consent")
-        {
-            Content = JsonContent.Create(new { authorizationId = auth.GetProperty("authorization_id").GetString(), approveSpacePermissions = true })
-        };
-        consent.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessJwt);
-        using var approved = await client.SendAsync(consent);
-        approved.EnsureSuccessStatusCode();
-        var redirect = (await AuthTestHelper.ReadJsonAsync(approved)).GetProperty("redirect").GetString()!;
-        var code = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(redirect).Query)["code"].ToString();
+        Apps.Documents[id] = AppDirectory.Metadata(id, "https://calendar.example/cb", scope);
+        using var client = OAuthFactory.Value.CreateClient(new() { AllowAutoRedirect = false });
+        var account = await CreateAccountAsync(client);
+        using var app = new OAuthTestClient(client, id, "https://calendar.example/cb");
+        var code = await app.CodeAsync(account, scope);
 
         Lexicons.Action = "read";
-        using var exchange = await client.PostAsync("/oauth/token", new FormUrlEncodedContent(new Dictionary<string, string>
-        {
-            ["grant_type"] = "authorization_code", ["code"] = code, ["code_verifier"] = verifier
-        }));
-        exchange.EnsureSuccessStatusCode();
-        var original = await AuthTestHelper.ReadJsonAsync(exchange);
-        var jwt = new JwtSecurityTokenHandler().ReadJwtToken(original.GetProperty("accessToken").GetString());
+        await app.RedeemAsync(code);
+        var jwt = new JwtSecurityTokenHandler().ReadJwtToken(app.Access);
         await Assert.That(jwt.Claims.Single(claim => claim.Type == "space_grants").Value)
             .IsEqualTo("space:com.example.calendar?action=read_self");
 
-        using var refresh = await client.PostAsync("/oauth/token", new FormUrlEncodedContent(new Dictionary<string, string>
-        {
-            ["grant_type"] = "refresh_token", ["refresh_token"] = original.GetProperty("refreshToken").GetString()!
-        }));
-        refresh.EnsureSuccessStatusCode();
-        var renewed = await AuthTestHelper.ReadJsonAsync(refresh);
-        jwt = new JwtSecurityTokenHandler().ReadJwtToken(renewed.GetProperty("accessToken").GetString());
+        var renewed = (await app.RenewAsync()).Body;
+        jwt = new JwtSecurityTokenHandler().ReadJwtToken(app.Access);
         await Assert.That(jwt.Claims.Single(claim => claim.Type == "space_grants").Value)
             .IsEqualTo("space:com.example.calendar?action=read");
         await Assert.That(renewed.GetProperty("scope").GetString()).IsEqualTo(scope);
@@ -210,6 +184,36 @@ public class SpaceIdentityCompletionTests
         proof[^1] ^= 1;
         await Assert.That(async () => await Consumer.ReadVerifiedRecordAsync(
             proof, account.Did, signingKey, collection + "/" + id)).Throws<BlueNilePds.Core.Repo.RepoException>();
+    }
+
+    [Test]
+    public async Task ReadingPermissionSetsIsLimitedInNumberTimeAndMemory()
+    {
+        var environment = Factory.Services.GetRequiredService<BlueNilePds.Host.Configuration.ServerEnvironment>();
+        string Scope(int sets) => "atproto " + string.Join(' ', Enumerable.Range(0, sets).Select(index => $"include:com.example.set{(char)('a' + index)}"));
+        var resolver = new SpacePermissionResolver(new TestLexicons(), environment);
+        await Assert.That((await resolver.ResolveAsync(Scope(16), default)).Sets.Length).IsEqualTo(16);
+        await Assert.That(async () => await resolver.ResolveAsync(Scope(17), default)).Throws<JsonException>();
+
+        var started = DateTime.UtcNow;
+        await Assert.That(async () => await new SpacePermissionResolver(new SlowLexicons(), environment).ResolveAsync(Scope(16), default)).Throws<OperationCanceledException>();
+        await Assert.That(DateTime.UtcNow - started).IsLessThan(SpacePermissionResolver.TimeLimit + TimeSpan.FromSeconds(10));
+
+        using var cache = new LexiconCache();
+        var large = JsonSerializer.SerializeToElement(new string('x', 1024 * 1024));
+        for (var index = 0; index < 40; index++)
+            cache.Set("com.example.large" + index, large);
+        await Assert.That(Enumerable.Range(0, 40).Count(index => cache.TryGet("com.example.large" + index, out _))).IsLessThanOrEqualTo(16);
+    }
+
+    // Each one answers in time, and all of them together don't.
+    private sealed class SlowLexicons : ILexiconDocumentResolver
+    {
+        public async Task<JsonElement> ResolveAsync(string nsid, CancellationToken cancellationToken)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+            return await new TestLexicons().ResolveAsync(nsid, cancellationToken);
+        }
     }
 
     private sealed class TestLexicons : ILexiconDocumentResolver

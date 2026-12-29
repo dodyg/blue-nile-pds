@@ -4,6 +4,8 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using BlueNilePds.Pds.ActorStore;
+using BlueNilePds.Pds.Sequencer;
+using BlueNilePds.Pds.Sequencer.Types;
 using BlueNilePds.Host.Services;
 using BlueNilePds.Host.Tests.Infrastructure;
 using BlueNilePds.Core.Common;
@@ -239,11 +241,15 @@ public class RepoResyncTests
 
         var (nonCanonicalBytes, canonicalBytes) = await InjectNonCanonicalBlockAsync(dbPath, recordCid);
 
-        using var scope = Factory.Services.CreateScope();
+        await using var scope = Factory.Services.CreateAsyncScope();
         var service = scope.ServiceProvider.GetRequiredService<RepoResyncService>();
+        var sequencer = scope.ServiceProvider.GetRequiredService<SequencerRepository>();
+        var before = await sequencer.CurrentAsync();
         await service.StartAsync(account.Did);
         var state = await WaitForCompletionAsync(service);
         await Assert.That(state.Status).IsEqualTo(RepoResyncStatus.Completed);
+        var told = (await sequencer.GetRangeAsync(before, null, null, null)).OfType<TypedSyncEvt>().Single(item => item.Evt.Did == account.Did);
+        await Assert.That(Encoding.Latin1.GetString(told.Evt.Blocks)).Contains(Encoding.Latin1.GetString((await ReadBlockBytesAsync(dbPath, await GetRootCidAsync(dbPath)))!));
 
         var rkey = uri.Split('/').Last();
         var getResponse = await Client.GetAsync(

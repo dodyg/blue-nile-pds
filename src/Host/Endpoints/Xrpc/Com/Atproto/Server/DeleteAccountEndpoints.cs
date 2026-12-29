@@ -37,7 +37,9 @@ public static class DeleteAccountEndpoints
     }
 
     private static async Task<IResult> DeleteAsync(
+        HttpContext context,
         DeleteAccountInput input,
+        PasswordAttempts attempts,
         AccountRepository accountRepository,
         SequencerRepository sequencer,
         ILoggerFactory loggerFactory,
@@ -51,9 +53,11 @@ public static class DeleteAccountEndpoints
         if (account == null)
             throw new XRPCError(new InvalidRequestErrorDetail("AccountNotFound", "Account not found."));
 
+        attempts.Begin(context, account.Did);
         var validPass = await accountRepository.VerifyAccountPasswordAsync(did, input.Password!);
         if (!validPass)
             throw new XRPCError(new AuthRequiredErrorDetail("Invalid did or password"));
+        attempts.Accept(context, account.Did);
 
         await accountRepository.AssertValidEmailTokenAsync(did, input.Token!, EmailToken.EmailTokenPurpose.delete_account);
         await accountRepository.DeleteAccountAsync(did);

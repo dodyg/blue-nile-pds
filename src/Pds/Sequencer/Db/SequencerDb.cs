@@ -53,5 +53,6 @@ public enum RepoSeqEventType
     Migrate,
     Identity,
     Account,
-    Tombstone
+    Tombstone,
+    Sync
 }

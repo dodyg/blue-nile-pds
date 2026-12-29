@@ -7,8 +7,10 @@ public class TID : IComparable<TID>
 
     public const int TID_LEN = 13;
     private static long LastTimestamp;
-    private static long TimestampCount;
-    private static long? ClockId;
+    private static readonly Lock Gate = new();
+    // the bottom 32 clock ids can be randomized & are not guaranteed to be collision resistant
+    // we use the same clockid for all tids coming from this machine
+    private static readonly long ClockId = Random.Shared.Next(0, 32);
     public readonly string Str;
 
     public TID(string str)
@@ -41,30 +43,21 @@ public class TID : IComparable<TID>
 
     public static TID Next(TID? prev = null)
     {
-        // append a counter to the timestamp to indicate if multiple timestamps were created within the same millisecond
-        // take max of current time & last timestamp to prevent tids moving backwards if system clock drifts backwards
-        var time = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), LastTimestamp);
-        if (time == LastTimestamp)
+        // microseconds, always after the last one: tids stay unique within a millisecond and when the clock drifts backwards
+        long timestamp;
+        lock (Gate)
         {
-            TimestampCount++;
-        }
-        else
-        {
-            TimestampCount = 0;
+            timestamp = Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000, LastTimestamp + 1);
+            LastTimestamp = timestamp;
         }
 
-        LastTimestamp = time;
-        var timestamp = time * 1000 + TimestampCount;
-        // the bottom 32 clock ids can be randomized & are not guaranteed to be collision resistant
-        // we use the same clockid for all tids coming from this machine
-        ClockId ??= Random.Shared.Next(0, 32);
-        var tid = FromTime(timestamp, ClockId.Value);
+        var tid = FromTime(timestamp, ClockId);
         if (prev == null || tid.NewerThan(prev))
         {
             return tid;
         }
 
-        return FromTime(prev.GetTimestamp() + 1, ClockId.Value);
+        return FromTime(prev.GetTimestamp() + 1, ClockId);
     }
 
     public static string NextStr(string? prev = null)

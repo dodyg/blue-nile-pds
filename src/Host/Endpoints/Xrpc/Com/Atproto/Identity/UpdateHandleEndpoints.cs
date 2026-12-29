@@ -1,4 +1,7 @@
-﻿using BlueNilePds.Pds.ActorStore.Spaces;
+﻿using BlueNilePds.Host.Services;
+using BlueNilePds.Core.CommonWeb;
+using BlueNilePds.Pds.ActorStore;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.AccountManager.Db;
 using BlueNilePds.Host.Middleware;
@@ -25,11 +28,12 @@ public static class UpdateHandleEndpoints
         AccountRepository accountRepository,
         HandleManager handleManager,
         PlcClient plcClient,
+        SpaceAuthorizationService dids,
         SecretsConfig secretsConfig,
         ServiceConfig serviceConfig,
         SequencerRepository sequencer,
         ILogger<Program> logger,
-        IDidCache didCache, ActorKemKeys kemKeys)
+        IDidCache didCache, ActorKemKeys kemKeys, ActorRepositoryProvider actors)
     {
         var auth = context.GetAuthOutput();
         var did = auth.AccessCredentials.Did;
@@ -46,18 +50,9 @@ public static class UpdateHandleEndpoints
 
         try
         {
-            var signingKeyDid = secretsConfig.PlcRotationKey.Did();
-            var prevCid = await plcClient.GetLastOperationCidAsync(did);
-            var op = await Operations.AtProtoOpAsync(
-                signingKeyDid,
-                validatedHandle,
-                serviceConfig.PublicUrl,
-                [secretsConfig.PlcRotationKey.Did()],
-                prevCid,
-                secretsConfig.PlcRotationKey, kemKeys.GetPublicKey(did));
-            await plcClient.SendOperationAsync(did, op);
+            await PublishAsync(did, validatedHandle, plcClient, dids, serviceConfig, secretsConfig, kemKeys, actors, context.RequestAborted);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not XRPCError)
         {
             logger.LogError(e, "Failed to update PLC handle for {did}", did);
             throw new XRPCError(new InvalidRequestErrorDetail("Failed to update PLC handle"), e);
@@ -76,6 +71,31 @@ public static class UpdateHandleEndpoints
         }
 
         return Results.Ok();
+    }
+
+    // Only a did:plc can be changed from here. Any other document is its owner's, who has to put the handle in it first.
+    internal static async Task PublishAsync(string did, string handle, PlcClient plcClient, SpaceAuthorizationService dids, ServiceConfig serviceConfig,
+        SecretsConfig secretsConfig, ActorKemKeys kemKeys, ActorRepositoryProvider actors, CancellationToken cancellationToken)
+    {
+        if (did.StartsWith("did:plc:", StringComparison.Ordinal))
+        {
+            await plcClient.UpdateHandleAsync(did, handle, serviceConfig.PublicUrl, actors.KeyPair(did).Did(), kemKeys.GetPublicKey(did), secretsConfig.PlcRotationKey,
+                kemKeys.GetPendingKey(did));
+            return;
+        }
+
+        DidDocument? document = null;
+        try
+        {
+            document = await dids.ResolveDidAsync(did, true, cancellationToken);
+        }
+        catch (Exception e) when (SpaceAuthorizationService.IsResolutionFailure(e, cancellationToken))
+        {
+            // Refused below, like one without the handle.
+        }
+
+        if (document is null || !string.Equals(DidDoc.GetHandle(document), handle, StringComparison.OrdinalIgnoreCase))
+            throw new XRPCError(new InvalidRequestErrorDetail("DID is not properly configured for handle"));
     }
 }
 

@@ -200,4 +200,24 @@ public class EmailTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
+
+    [Test]
+    public async Task ANewEmailAddressEndsTheCodesSentToTheOldOne()
+    {
+        var (account, other) = (await CreateAccountAsync(), await CreateAccountAsync());
+        using var scope = Factory.Services.CreateScope();
+        var accounts = scope.ServiceProvider.GetRequiredService<BlueNilePds.Pds.AccountManager.AccountRepository>();
+        foreach (var purpose in Enum.GetValues<BlueNilePds.Pds.AccountManager.Db.EmailToken.EmailTokenPurpose>())
+        {
+            await accounts.CreateEmailTokenAsync(account.Did, purpose);
+            await accounts.CreateEmailTokenAsync(other.Did, purpose);
+        }
+        var db = scope.ServiceProvider.GetRequiredService<BlueNilePds.Pds.AccountManager.Db.AccountManagerDb>();
+        var kept = db.EmailTokens.Count(token => token.Did == other.Did);
+
+        await accounts.UpdateEmailAsync(account.Did, UniqueEmail());
+
+        await Assert.That(db.EmailTokens.Count(token => token.Did == account.Did)).IsEqualTo(0);
+        await Assert.That(db.EmailTokens.Count(token => token.Did == other.Did)).IsEqualTo(kept);
+    }
 }

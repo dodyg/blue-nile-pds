@@ -13,6 +13,7 @@ using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Temp;
 using BlueNilePds.Host.Endpoints.Xrpc.Dev.Nomadlife.Blog;
 using BlueNilePds.Host.Endpoints.Xrpc.Africa.Bsky;
 using BlueNilePds.Host.Endpoints.Pending;
+using BlueNilePds.Host.Endpoints.Xrpc.Org.Atgrp;
 using BlueNilePds.Pds.Config;
 using BlueNilePds.Endpoints.Xrpc.Com.Atproto.Repo;
 using BlueNilePds.Endpoints.Xrpc.Com.Atproto.Sync;
@@ -141,6 +142,12 @@ public static class EndpointRegistration
             xrpc.MapSpaceSyncEndpoints();
             xrpc.MapSpaceFederationEndpoints();
             xrpc.MapSpaceMigrationEndpoints();
+            if (environment.PDS_GROUPS_ENABLED)
+            {
+                xrpc.MapGroupMembershipEndpoints();
+                xrpc.MapGroupModerationEndpoints();
+                app.MapServiceDidEndpoint(serviceConfig);
+            }
         }
         else
         {

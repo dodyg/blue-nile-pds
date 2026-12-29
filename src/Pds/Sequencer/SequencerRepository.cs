@@ -144,6 +144,12 @@ public class SequencerRepository : IAsyncDisposable
                 Time = row.SequencedAt,
                 Evt = TombstoneEvt.FromCborObject(CBORObject.DecodeFromBytes(row.Event))
             },
+            RepoSeqEventType.Sync => new TypedSyncEvt
+            {
+                Seq = row.Seq,
+                Time = row.SequencedAt,
+                Evt = SyncEvt.FromCborObject(CBORObject.DecodeFromBytes(row.Event))
+            },
             _ => null
         };
     }
@@ -193,6 +199,21 @@ public class SequencerRepository : IAsyncDisposable
     {
         var evt = FormatSeqTombstoneEvent(did);
         return await SequenceEventAsync(evt);
+    }
+
+    /// <summary>Tells relays where a repo stands now, after a change no commit event told them about.</summary>
+    public async Task<int> SequenceSyncEventAsync(string did, Cid commit, byte[] commitBlock, string rev)
+    {
+        var blocks = new BlockMap();
+        blocks.Set(commit, commitBlock);
+        var syncEvt = new SyncEvt { Did = did, Blocks = await Util.BlocksToCarFileAsync(commit, blocks), Rev = rev };
+        return await SequenceEventAsync(new RepoSeq
+        {
+            Did = did,
+            EventType = RepoSeqEventType.Sync,
+            Event = syncEvt.ToCborObject().EncodeToBytes(),
+            SequencedAt = DateTime.UtcNow
+        });
     }
 
     public async ValueTask DisposeAsync()

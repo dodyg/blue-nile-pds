@@ -224,6 +224,37 @@ public class AccountTests
     }
 
     [Test]
+    public async Task RefreshSession_ReusedAndConcurrentTokensShareOneSuccessor()
+    {
+        var account = await AccountHelper.CreateAccountAsync(Client, handle: UniqueHandle(), email: UniqueEmail());
+
+        var concurrent = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => RefreshAsync(account.RefreshJwt)));
+        var reused = await RefreshAsync(account.RefreshJwt);
+        await Assert.That(concurrent.Append(reused).Select(TokenId).Distinct().Count()).IsEqualTo(1);
+
+        // Using it again must not shorten the time it stays usable.
+        await Assert.That(TokenId(await RefreshAsync(account.RefreshJwt))).IsEqualTo(TokenId(reused));
+
+        var next = await RefreshAsync(reused);
+        await Assert.That(TokenId(next)).IsNotEqualTo(TokenId(reused));
+    }
+
+    private async Task<string> RefreshAsync(string refreshJwt)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/xrpc/com.atproto.server.refreshSession");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", refreshJwt);
+        using var response = await Client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        return (await AuthTestHelper.ReadJsonAsync(response)).GetProperty("refreshJwt").GetString()!;
+    }
+
+    private static string TokenId(string jwt)
+    {
+        using var payload = JsonDocument.Parse(System.Buffers.Text.Base64Url.DecodeFromChars(jwt.Split('.')[1]));
+        return payload.RootElement.GetProperty("jti").GetString()!;
+    }
+
+    [Test]
     public async Task RefreshSession_WithAccessToken_ReturnsError()
     {
         var account = await AccountHelper.CreateAccountAsync(Client, handle: UniqueHandle(), email: UniqueEmail());

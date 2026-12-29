@@ -201,6 +201,14 @@ public static class AppViewProxyEndpoints
     private static bool IsPrivilegedMethod(string nsid) =>
         nsid.StartsWith("chat.bsky.", StringComparison.Ordinal) || PrivilegedMethods.Contains(nsid);
 
+    internal static Task<IResult> ForwardAsync(HttpContext context)
+    {
+        var services = context.RequestServices;
+        return InnerAsync(context, services.GetRequiredService<IBskyAppViewConfig>(), services.GetRequiredService<ActorRepositoryProvider>(),
+            services.GetRequiredService<HttpClient>(), services.GetRequiredService<IdResolver>(), services.GetRequiredService<ServiceJwtBuilder>(),
+            services.GetRequiredService<WriteSnapshotCache>(), services.GetRequiredService<ILogger<Program>>());
+    }
+
     private static async Task<IResult> CatchallProxyAsync(
         string nsid,
         HttpContext context,
@@ -217,7 +225,8 @@ public static class AppViewProxyEndpoints
             return Results.NotFound();
         }
 
-        if (!nsid.StartsWith("app.bsky.") && !nsid.StartsWith("chat.bsky.") && !nsid.StartsWith("com.atproto.moderation.") && !nsid.StartsWith("tools.ozone."))
+        var isGroupCall = nsid.StartsWith("org.atgrp.", StringComparison.Ordinal) && context.Request.Headers.ContainsKey("atproto-proxy");
+        if (!isGroupCall && !nsid.StartsWith("app.bsky.") && !nsid.StartsWith("chat.bsky.") && !nsid.StartsWith("com.atproto.moderation.") && !nsid.StartsWith("tools.ozone."))
         {
             return Results.NotFound();
         }
@@ -226,7 +235,7 @@ public static class AppViewProxyEndpoints
         if (IsPrivilegedMethod(nsid))
         {
             var auth = context.GetAuthOutput();
-            if (auth.AccessCredentials.Scope != AuthVerifier.ScopeMap[AuthVerifier.AuthScope.AppPassPrivileged])
+            if (!auth.AccessCredentials.IsOAuth && auth.AccessCredentials.Scope != AuthVerifier.ScopeMap[AuthVerifier.AuthScope.AppPassPrivileged])
             {
                 throw new XRPCError(new InvalidRequestErrorDetail("Method requires privileged access"));
             }
@@ -271,6 +280,11 @@ public static class AppViewProxyEndpoints
 
         var reqNsid = ParseUrlNsid(context.Request.Path);
         var proxyTarget = await ResolveProxyTargetAsync(context, config, idResolver, reqNsid);
+        if (auth != null)
+        {
+            OAuthAccess.RequireRpc(auth.AccessCredentials, reqNsid, $"{proxyTarget.Did}#{proxyTarget.Service}");
+        }
+
         var url = $"{proxyTarget.Url}/xrpc/{reqNsid}";
 
         if (!proxyConfig.DisableSsrfProtection)
@@ -383,6 +397,7 @@ public static class AppViewProxyEndpoints
         }
 
         const string reqNsid = "app.bsky.notification.registerPush";
+        OAuthAccess.RequireRpc(auth.AccessCredentials, reqNsid, request.ServiceDid + "#bsky_notif");
         var proxyTarget = await ResolveNotificationTargetAsync(request.ServiceDid, config, idResolver);
         var url = $"{proxyTarget.Url}/xrpc/{reqNsid}";
 
@@ -619,7 +634,7 @@ public static class AppViewProxyEndpoints
             var env = context.RequestServices.GetRequiredService<ServerEnvironment>();
             if (!string.IsNullOrWhiteSpace(env.PDS_CHAT_SERVICE_URL) && !string.IsNullOrWhiteSpace(env.PDS_CHAT_SERVICE_DID))
             {
-                return new ProxyServiceDestination(env.PDS_CHAT_SERVICE_DID, NormalizeServiceUrl(env.PDS_CHAT_SERVICE_URL));
+                return new ProxyServiceDestination(env.PDS_CHAT_SERVICE_DID, NormalizeServiceUrl(env.PDS_CHAT_SERVICE_URL), "bsky_chat");
             }
         }
 
@@ -627,7 +642,7 @@ public static class AppViewProxyEndpoints
         {
             if (config is not BskyAppViewConfig bskyConfig)
                 throw new XRPCError(404);
-            return new ProxyServiceDestination(bskyConfig.Did, NormalizeServiceUrl(bskyConfig.Url));
+            return new ProxyServiceDestination(bskyConfig.Did, NormalizeServiceUrl(bskyConfig.Url), "bsky_appview");
         }
 
         if (proxyHeader.Count != 1 || string.IsNullOrWhiteSpace(proxyHeader[0]))
@@ -639,7 +654,7 @@ public static class AppViewProxyEndpoints
             string.Equals(serviceDid, appViewConfig.Did, StringComparison.Ordinal) &&
             string.Equals(serviceId, "bsky_appview", StringComparison.Ordinal))
         {
-            return new ProxyServiceDestination(serviceDid, NormalizeServiceUrl(appViewConfig.Url));
+            return new ProxyServiceDestination(serviceDid, NormalizeServiceUrl(appViewConfig.Url), serviceId);
         }
 
         var didDoc = await ResolveProxyDidDocumentAsync(serviceDid, idResolver);
@@ -647,7 +662,7 @@ public static class AppViewProxyEndpoints
         if (endpoint == null)
             throw new XRPCError(new InvalidRequestErrorDetail("requested proxy service was not found"));
 
-        return new ProxyServiceDestination(serviceDid, NormalizeServiceUrl(endpoint));
+        return new ProxyServiceDestination(serviceDid, NormalizeServiceUrl(endpoint), serviceId);
     }
 
     private static async Task<DidDocument> ResolveProxyDidDocumentAsync(string serviceDid, IdResolver idResolver)
@@ -667,7 +682,7 @@ public static class AppViewProxyEndpoints
         if (config is BskyAppViewConfig appViewConfig &&
             string.Equals(serviceDid, appViewConfig.Did, StringComparison.Ordinal))
         {
-            return new ProxyServiceDestination(serviceDid, NormalizeServiceUrl(appViewConfig.Url));
+            return new ProxyServiceDestination(serviceDid, NormalizeServiceUrl(appViewConfig.Url), "bsky_notif");
         }
 
         var didDoc = await ResolveProxyDidDocumentAsync(serviceDid, idResolver);
@@ -675,7 +690,7 @@ public static class AppViewProxyEndpoints
         if (endpoint == null)
             throw new XRPCError(new InvalidRequestErrorDetail($"invalid notification service details in did document: {serviceDid}"));
 
-        return new ProxyServiceDestination(serviceDid, NormalizeServiceUrl(endpoint));
+        return new ProxyServiceDestination(serviceDid, NormalizeServiceUrl(endpoint), "bsky_notif");
     }
 
     private static (string serviceDid, string serviceId) ParseAtprotoProxyHeader(string headerValue)
@@ -794,7 +809,7 @@ public static class AppViewProxyEndpoints
         return false;
     }
 
-    private readonly record struct ProxyServiceDestination(string Did, string Url);
+    private readonly record struct ProxyServiceDestination(string Did, string Url, string Service);
 
     public sealed record RegisterPushRequest(
         [property: JsonPropertyName("serviceDid")] string ServiceDid,

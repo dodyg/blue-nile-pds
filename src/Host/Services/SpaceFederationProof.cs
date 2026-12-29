@@ -19,15 +19,40 @@ public sealed class SpaceFederationProof(SpaceAuthorizationService authorization
             claims.Issued is { } issued && (issued > now + 5 || issued >= claims.Expires))
             throw Invalid();
 
+        await VerifySignatureAsync(claims, ct);
+        return claims.Audience;
+    }
+
+    /// <summary>Returns the account that made this call through its own PDS.</summary>
+    public async Task<string> VerifyCallerAsync(string header, string host, string method, CancellationToken ct)
+    {
+        var claims = Parse(header) ?? throw Refused("BadJwt", "Expected a service token.");
+        var now = clock.GetUtcNow().ToUnixTimeSeconds();
+        if (claims.Expires <= now)
+            throw Refused("JwtExpired", "The service token has expired.");
+        if (claims.Audience != host && claims.Audience != host + "#atgrp")
+            throw Refused("BadJwtAudience", "The service token is for another service.");
+        if (claims.Method != method)
+            throw Refused("BadJwtLexiconMethod", "The service token is for another method.");
+        if (!AuthorityPolicy.IsDid(claims.Issuer))
+            throw Refused("BadJwtIss", "The service token was not signed by an account.");
+        if (claims.Expires > now + 3600 || claims.Issued is { } issued && (issued > now + 5 || issued >= claims.Expires))
+            throw Invalid();
+
+        await VerifySignatureAsync(claims, ct);
+        return claims.Issuer;
+    }
+
+    private async Task VerifySignatureAsync(Claims claims, CancellationToken ct)
+    {
+        var issuer = claims.Issuer;
         var key = await authorization.ResolveSigningKeyAsync(issuer, false, ct);
         if (VerifySignature(key, claims))
-            return claims.Audience;
+            return;
 
         var fresh = await authorization.ResolveSigningKeyAsync(issuer, true, ct);
-        if (fresh != key && VerifySignature(fresh, claims))
-            return claims.Audience;
-
-        throw Invalid();
+        if (fresh == key || !VerifySignature(fresh, claims))
+            throw Invalid();
     }
 
     private static Claims? Parse(string header)
@@ -92,6 +117,8 @@ public sealed class SpaceFederationProof(SpaceAuthorizationService authorization
 
     private static string? Read(JsonElement obj, string name) =>
         obj.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+
+    private static XRPCError Refused(string error, string detail) => new(ResponseType.AuthRequired, new ErrorDetail(error, detail));
 
     private static XRPCError Invalid() => new(new InvalidTokenErrorDetail("Invalid Spaces service authorization."));
 

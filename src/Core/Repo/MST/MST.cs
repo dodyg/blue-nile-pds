@@ -8,6 +8,9 @@ namespace BlueNilePds.Core.Repo.MST;
 
 public record MST : INodeEntry
 {
+    // A key's layer is the number of zero pairs its SHA-256 hash starts with.
+    private const int MaxDepth = 128;
+
     public readonly IRepoStorage Storage;
     private INodeEntry[]? _entries;
 
@@ -658,14 +661,35 @@ public record MST : INodeEntry
     }
 
     /// <summary>
-    /// Walks tree and returns all nodes
+    /// Returns all nodes and leaves of a tree that may come from someone else, in key order. Refuses one that is no tree: a node that is
+    /// pointed at twice, keys out of order, more nodes than given, or a deeper one than a key's hash allows.
     /// </summary>
-    public async Task<List<INodeEntry>> AllNodesAsync()
+    public async Task<List<INodeEntry>> AllNodesAsync(int maxNodes = int.MaxValue, CancellationToken cancellationToken = default)
     {
         var nodes = new List<INodeEntry>();
-        await foreach (var entry in WalkAsync())
+        var seen = new HashSet<Cid>();
+        var lastKey = "";
+        var pending = new Stack<(INodeEntry Entry, int Depth)>();
+        pending.Push((this, 0));
+        while (pending.TryPop(out var next))
         {
-            nodes.Add(entry);
+            cancellationToken.ThrowIfCancellationRequested();
+            nodes.Add(next.Entry);
+            if (next.Entry is Leaf leaf)
+            {
+                if (string.CompareOrdinal(leaf.Key, lastKey) <= 0)
+                    throw new RepoException($"MST keys out of order: {leaf.Key}");
+                lastKey = leaf.Key;
+            }
+            else if (next.Entry is MST tree)
+            {
+                if (!seen.Add(tree.Pointer))
+                    throw new RepoException($"MST node referenced more than once: {tree.Pointer}");
+                if (seen.Count > maxNodes || next.Depth > MaxDepth)
+                    throw new RepoException("The MST has too many nodes.");
+                foreach (var entry in (await tree.GetEntriesAsync()).Reverse())
+                    pending.Push((entry, next.Depth + 1));
+            }
         }
         return nodes;
     }

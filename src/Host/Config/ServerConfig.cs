@@ -318,7 +318,8 @@ public record ServerConfig
         services.AddScoped<Auth>();
 
         // Actor store
-        services.AddScoped<ActorRepositoryProvider>();
+        // One for the whole host: it holds the lock that puts writes to a repo in order.
+        services.AddSingleton<ActorRepositoryProvider>();
 
         // Service JWT builder
         services.AddScoped<ServiceJwtBuilder>();
@@ -429,8 +430,15 @@ public record ServerConfig
             services.AddSingleton<IMailer, StubMailer>();
         }
 
-        // OAuth session store
-        services.AddSingleton<OAuthSessionStore>();
+        services.AddSingleton<PasswordAttempts>();
+
+        // OAuth
+        services.AddSingleton<DpopVerifier>();
+        services.AddScoped<OAuthStore>();
+        services.AddScoped<OAuthClients>();
+        services.AddSingleton<PendingSignIns>();
+        services.AddScoped<PersonalSignIn>();
+        services.AddScoped<GroupSignIn>();
 
         // Scratch cache
         if (!string.IsNullOrWhiteSpace(config._env.PDS_REDIS_URL))
@@ -455,12 +463,14 @@ public record ServerConfig
         services.AddScoped<SpaceAuthorizationService>();
         services.AddScoped<SpaceSyncAccess>();
         services.AddScoped<SpaceFederationProof>();
+        services.AddScoped<Endpoints.Xrpc.Org.Atgrp.GroupCaller>();
         services.AddScoped<SpaceFederationService>();
         services.AddScoped<SpaceFederationTransport>();
         if (config._env.PDS_SPACES_ENABLED)
             services.AddHostedService<SpaceNotificationWorker>();
         services.AddScoped<SpaceKemEnrollment>();
         services.AddMemoryCache();
+        services.AddSingleton<LexiconCache>();
         services.AddScoped<ILexiconDocumentResolver, LexiconDocumentResolver>();
         services.AddScoped<SpacePermissionResolver>();
         services.AddSingleton<BlueNilePds.Core.CommonWeb.Spaces.SpaceCredentialVerifier>();

@@ -156,6 +156,8 @@ public class BlobGarbageCollectionService : BackgroundService
         {
             try
             {
+                if (blob.TempKey is not null)
+                    await blobStore.DeleteTempAsync(blob.TempKey);
                 await blobStore.DeleteAsync(Cid.FromString(blob.Cid));
                 db.Blobs.Remove(blob);
                 _logger.LogDebug("GC'd temp blob {Cid}", blob.Cid);

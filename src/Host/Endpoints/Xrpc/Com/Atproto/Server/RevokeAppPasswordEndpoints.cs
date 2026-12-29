@@ -9,7 +9,7 @@ public static class RevokeAppPasswordEndpoints
 {
     public static RouteGroupBuilder MapRevokeAppPasswordEndpoints(this RouteGroupBuilder group)
     {
-        group.MapPost("com.atproto.server.revokeAppPassword", HandleAsync).WithMetadata(new AccessPrivilegedAttribute());
+        group.MapPost("com.atproto.server.revokeAppPassword", HandleAsync).WithMetadata(new AccessFullAttribute());
         return group;
     }
 

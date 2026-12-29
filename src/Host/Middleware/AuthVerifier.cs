@@ -1,10 +1,14 @@
 ﻿using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BlueNilePds.Pds.ActorStore;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.AccountManager.Db;
+using BlueNilePds.Core.CommonWeb;
 using BlueNilePds.Core.Crypto;
 using BlueNilePds.Core.Identity;
+using BlueNilePds.Host.Services.OAuth;
 using Jose;
 using BlueNilePds.Pds.Xrpc;
 
@@ -49,8 +53,13 @@ public class AuthVerifier
     private readonly IdResolver _idResolver;
     private readonly string? _entrywayJwtDidKey;
     private readonly ILogger<AuthVerifier> _logger;
-    public AuthVerifier(AccountRepository accountRepository, IdResolver idResolver, AuthVerifierConfig config, ILogger<AuthVerifier> logger)
+    private readonly DpopVerifier _dpop;
+    private readonly OAuthStore _oauth;
+
+    public AuthVerifier(AccountRepository accountRepository, IdResolver idResolver, AuthVerifierConfig config, ILogger<AuthVerifier> logger, DpopVerifier dpop, OAuthStore oauth)
     {
+        _dpop = dpop;
+        _oauth = oauth;
         _accountRepository = accountRepository;
         _idResolver = idResolver;
         _config = config;
@@ -169,7 +178,7 @@ public class AuthVerifier
                 accessOutput = ValidateBearerAccessToken(ctx, scopes);
                 break;
             case AuthType.DPOP:
-                accessOutput = ValidateDpopAccessToken(ctx, scopes);
+                accessOutput = await ValidateDpopAccessTokenAsync(ctx, scopes);
                 break;
             default:
                 throw new XRPCError(new InvalidTokenErrorDetail("Unexpected authorization type"));
@@ -177,29 +186,35 @@ public class AuthVerifier
 
         if (checkTakenDown || checkDeactivated || checkSuspended)
         {
-            var found = await _accountRepository.GetAccountAsync(accessOutput.AccessCredentials.Did, new AvailabilityFlags(checkTakenDown, checkDeactivated));
-            if (found == null)
-            {
-                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountNotFound", "Account not found"));
-            }
-
-            if (checkTakenDown && found.SoftDeleted)
-            {
-                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountTakenDown", "Account has been taken down"));
-            }
-
-            if (checkDeactivated && found.DeactivatedAt != null)
-            {
-                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountDeactivated", "Account has been deactivated"));
-            }
-
-            if (checkSuspended && found.SuspendedAt != null)
-            {
-                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountSuspended", "Account has been suspended"));
-            }
+            await CheckAccountAsync(accessOutput.AccessCredentials.Did, checkTakenDown, checkDeactivated, checkSuspended);
         }
 
         return accessOutput;
+    }
+
+    /// <summary>Also for a write that waited its turn, during which the account may have been closed.</summary>
+    public async Task CheckAccountAsync(string did, bool checkTakenDown = true, bool checkDeactivated = true, bool checkSuspended = true)
+    {
+        var found = await _accountRepository.GetAccountAsync(did, new AvailabilityFlags(checkTakenDown, checkDeactivated));
+        if (found == null)
+        {
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountNotFound", "Account not found"));
+        }
+
+        if (checkTakenDown && found.SoftDeleted)
+        {
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountTakenDown", "Account has been taken down"));
+        }
+
+        if (checkDeactivated && found.DeactivatedAt != null)
+        {
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountDeactivated", "Account has been deactivated"));
+        }
+
+        if (checkSuspended && found.SuspendedAt != null)
+        {
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountSuspended", "Account has been suspended"));
+        }
     }
 
     private AccessOutput ValidateBearerAccessToken(HttpContext ctx, string[] scopes)
@@ -220,36 +235,17 @@ public class AuthVerifier
         }, validated.Token);
     }
 
-    private AccessOutput ValidateDpopAccessToken(HttpContext ctx, string[] scopes)
+    private async Task<AccessOutput> ValidateDpopAccessTokenAsync(HttpContext ctx, string[] scopes)
     {
         var auth = ParseAuthorizationHeader(ctx.Request.Headers.Authorization);
+        ctx.Response.OnStarting(() =>
+        {
+            ctx.Response.Headers["DPoP-Nonce"] = _dpop.Nonce();
+            return Task.CompletedTask;
+        });
         if (IsOAuthToken(auth.Token))
         {
-            var validated = ValidateOAuthToken(auth.Token);
-
-            var dpopProof = ctx.Request.Headers["DPoP"].FirstOrDefault();
-            if (string.IsNullOrWhiteSpace(dpopProof))
-            {
-                throw new XRPCError(new InvalidTokenErrorDetail("Missing DPoP proof header"));
-            }
-
-            var requestUrl = $"{_config.PublicUrl}{ctx.Request.Path}{ctx.Request.QueryString}";
-            ValidateDpopProof(dpopProof, validated.Payload, ctx.Request.Method, requestUrl);
-            using var claims = JsonDocument.Parse(validated.Payload);
-            var spaceGrants = claims.RootElement.GetProperty("iss").GetString() == _config.PublicUrl &&
-                claims.RootElement.TryGetProperty("space_grants", out var grants) && grants.ValueKind == JsonValueKind.String
-                    ? grants.GetString()!.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                    : [];
-
-            return new AccessOutput(new AccessCredentials
-            {
-                Did = validated.Did,
-                Scope = validated.Scope,
-                SpaceGrants = spaceGrants,
-                IsOAuth = true,
-                Audience = validated.Audience,
-                IsPrivileged = false
-            }, validated.Token);
+            return await ValidateOAuthAccessTokenAsync(ctx, auth.Token);
         }
 
         var legacyValidated = ValidateBearerToken(auth, scopes, new VerifyOptions
@@ -258,14 +254,19 @@ public class AuthVerifier
             Type = "at+jwt"
         }, allowCnf: true);
 
-        var legacyDpopProof = ctx.Request.Headers["DPoP"].FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(legacyDpopProof))
+        try
         {
-            throw new XRPCError(new InvalidTokenErrorDetail("Missing DPoP proof header"));
+            var key = _dpop.VerifyUnbound(ctx.Request.Headers["DPoP"], ctx.Request.Method, _config.PublicUrl + ctx.Request.Path);
+            using var claims = JsonDocument.Parse(legacyValidated.Payload);
+            if (claims.RootElement.TryGetProperty("cnf", out var confirmation) && confirmation.GetProperty("jkt").GetString() != key)
+            {
+                throw new XRPCError(new InvalidTokenErrorDetail("DPoP proof key does not match token binding"));
+            }
         }
-
-        var requestPath = $"{_config.PublicUrl}{ctx.Request.Path}{ctx.Request.QueryString}";
-        ValidateDpopProof(legacyDpopProof, legacyValidated.Payload, ctx.Request.Method, requestPath);
+        catch (DpopException e)
+        {
+            throw new XRPCError(new InvalidTokenErrorDetail(e.Message));
+        }
 
         return new AccessOutput(new AccessCredentials
         {
@@ -276,154 +277,104 @@ public class AuthVerifier
         }, legacyValidated.Token);
     }
 
-    private void ValidateDpopProof(string dpopProof, string accessTokenPayload, string method, string requestUrl)
+    private async Task<AccessOutput> ValidateOAuthAccessTokenAsync(HttpContext ctx, string token)
     {
-        string[] parts;
         try
         {
-            parts = dpopProof.Split('.');
-            if (parts.Length != 3)
+            var validated = ValidateOAuthToken(token);
+            using var claims = JsonDocument.Parse(validated.Payload);
+            var root = claims.RootElement;
+            var key = _dpop.Verify(ctx.Request.Headers["DPoP"], ctx.Request.Method, _config.PublicUrl + ctx.Request.Path, token);
+            if (key != root.GetProperty("cnf").GetProperty("jkt").GetString())
             {
-                throw new XRPCError(new InvalidTokenErrorDetail("Invalid DPoP proof format"));
+                throw new XRPCError(new InvalidTokenErrorDetail("DPoP proof key does not match token binding"));
             }
-        }
-        catch (XRPCError)
-        {
-            throw;
-        }
-        catch
-        {
-            throw new XRPCError(new InvalidTokenErrorDetail("Invalid DPoP proof format"));
-        }
 
-        Dictionary<string, JsonElement> headerJson;
-        Dictionary<string, JsonElement> payloadJson;
-        try
-        {
-            var headerBytes = Base64Url.Decode(parts[0]);
-            var payloadBytes = Base64Url.Decode(parts[1]);
-            headerJson = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(headerBytes) ?? throw new XRPCError(new InvalidTokenErrorDetail("Invalid token"));
-            payloadJson = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(payloadBytes) ?? throw new XRPCError(new InvalidTokenErrorDetail("Invalid token"));
-        }
-        catch (XRPCError)
-        {
-            throw;
-        }
-        catch
-        {
-            throw new XRPCError(new InvalidTokenErrorDetail("Invalid DPoP proof encoding"));
-        }
-
-        if (!headerJson.TryGetValue("typ", out var typ) || typ.GetString() != "dpop+jwt")
-        {
-            throw new XRPCError(new InvalidTokenErrorDetail("Invalid DPoP proof type"));
-        }
-
-        if (!headerJson.TryGetValue("jwk", out var jwkElement))
-        {
-            throw new XRPCError(new InvalidTokenErrorDetail("Missing jwk in DPoP proof"));
-        }
-
-        VerifyDpopProofSignature(parts, headerJson, jwkElement);
-
-        var jwkThumbprint = ComputeJwkThumbprint(jwkElement);
-
-        var tokenData = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(accessTokenPayload);
-        if (tokenData != null && tokenData.TryGetValue("cnf", out var cnfElement))
-        {
-            var cnfObj = cnfElement.Deserialize<Dictionary<string, string>>();
-            if (cnfObj != null && cnfObj.TryGetValue("jkt", out var expectedJkt))
+            var credentials = new AccessCredentials
             {
-                if (expectedJkt != jwkThumbprint)
-                {
-                    throw new XRPCError(new InvalidTokenErrorDetail("DPoP proof key does not match token binding"));
-                }
-            }
-        }
-
-        if (!payloadJson.TryGetValue("htm", out var htm) || htm.GetString() != method)
-        {
-            throw new XRPCError(new InvalidTokenErrorDetail("DPoP proof method mismatch"));
-        }
-
-        if (!payloadJson.TryGetValue("htu", out var htu) ||
-            !string.Equals(htu.GetString(), requestUrl, StringComparison.Ordinal))
-        {
-            throw new XRPCError(new InvalidTokenErrorDetail("DPoP proof URI mismatch"));
-        }
-
-        if (!payloadJson.TryGetValue("iat", out var iat) ||
-            iat.ValueKind != JsonValueKind.Number ||
-            !iat.TryGetInt64(out var issuedAt) ||
-            Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - issuedAt) > 300)
-        {
-            throw new XRPCError(new InvalidTokenErrorDetail("Invalid DPoP proof freshness"));
-        }
-    }
-
-    private static string ComputeJwkThumbprint(JsonElement jwk)
-    {
-        var normalized = new SortedDictionary<string, string>();
-        if (jwk.TryGetProperty("kty", out var kty)) normalized["kty"] = kty.GetString() ?? "";
-        if (jwk.TryGetProperty("crv", out var crv)) normalized["crv"] = crv.GetString() ?? "";
-        if (jwk.TryGetProperty("x", out var x)) normalized["x"] = x.GetString() ?? "";
-        if (jwk.TryGetProperty("y", out var y)) normalized["y"] = y.GetString() ?? "";
-        if (jwk.TryGetProperty("e", out var e)) normalized["e"] = e.GetString() ?? "";
-        if (jwk.TryGetProperty("n", out var n)) normalized["n"] = n.GetString() ?? "";
-
-        var canonicalJson = JsonSerializer.Serialize(normalized);
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonicalJson));
-        return Base64Url.Encode(hash);
-    }
-
-    private static void VerifyDpopProofSignature(string[] parts, Dictionary<string, JsonElement> headerJson, JsonElement jwkElement)
-    {
-        if (!headerJson.TryGetValue("alg", out var alg) || alg.GetString() != Const.P256_JWT_ALG)
-        {
-            throw new XRPCError(new InvalidTokenErrorDetail("Unsupported DPoP proof algorithm"));
-        }
-
-        if (!jwkElement.TryGetProperty("kty", out var kty) || kty.GetString() != "EC" ||
-            !jwkElement.TryGetProperty("crv", out var crv) || crv.GetString() != "P-256" ||
-            !jwkElement.TryGetProperty("x", out var x) || !jwkElement.TryGetProperty("y", out var y))
-        {
-            throw new XRPCError(new InvalidTokenErrorDetail("Unsupported DPoP proof key"));
-        }
-
-        try
-        {
-            var parameters = new ECParameters
-            {
-                Curve = ECCurve.NamedCurves.nistP256,
-                Q = new ECPoint
-                {
-                    X = Base64Url.Decode(x.GetString()!),
-                    Y = Base64Url.Decode(y.GetString()!)
-                }
+                Did = validated.Did,
+                Scope = validated.Scope,
+                IsOAuth = true,
+                Permissions = new OAuthPermissions(validated.Scope.Split(' ', StringSplitOptions.RemoveEmptyEntries)),
+                Audience = validated.Audience,
+                IsPrivileged = false
             };
 
-            using var ecdsa = ECDsa.Create(parameters);
-            var signingInput = Encoding.UTF8.GetBytes($"{parts[0]}.{parts[1]}");
-            var signature = Base64Url.Decode(parts[2]);
-            var valid = ecdsa.VerifyData(
-                signingInput,
-                signature,
-                HashAlgorithmName.SHA256,
-                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-
-            if (!valid)
+            // An entryway keeps its own sessions. Ours are looked up on every request, so that ending one works at once.
+            if (root.GetProperty("iss").GetString() == _config.PublicUrl)
             {
-                throw new XRPCError(new InvalidTokenErrorDetail("Invalid DPoP proof signature"));
+                Token? session = null;
+                if (root.TryGetProperty("sid", out var id) && id.ValueKind == JsonValueKind.String)
+                {
+                    session = await _oauth.GetAsync(id.GetString()!, validated.Did, ctx.RequestAborted);
+                }
+
+                if (session is null)
+                {
+                    throw new XRPCError(new InvalidTokenErrorDetail("The session has ended"));
+                }
+
+                var grants = "";
+                if (root.TryGetProperty("space_grants", out var space) && space.ValueKind == JsonValueKind.String)
+                {
+                    grants = space.GetString()!;
+                }
+
+                credentials = credentials with
+                {
+                    SpaceGrants = grants.Split(' ', StringSplitOptions.RemoveEmptyEntries),
+                    Permissions = new OAuthPermissions(session.Permissions.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                };
+
+                if (session.MemberDid is not null)
+                {
+                    var actors = ctx.RequestServices.GetRequiredService<ActorRepositoryProvider>();
+                    GroupMember? member = null;
+                    if (actors.Exists(session.Did))
+                    {
+                        await using var actor = actors.Open(session.Did);
+                        member = await actor.Spaces.GetGroupMemberAsync(session.MemberDid, ctx.RequestAborted);
+                    }
+
+                    if (member is null)
+                    {
+                        await _oauth.EndAsync(session.Id, ctx.RequestAborted);
+                        throw new XRPCError(new InvalidTokenErrorDetail("The session has ended"));
+                    }
+
+                    // The session is kept, because their account may be active again later.
+                    if (!await ctx.RequestServices.GetRequiredService<GroupSignIn>().MayActAsync(session.MemberDid, ctx.RequestAborted))
+                    {
+                        throw new XRPCError(new InvalidTokenErrorDetail("The account of the person who approved this session isn't active"));
+                    }
+
+                    credentials = credentials with { Member = member };
+                }
             }
+
+            OAuthAccess.Check(ctx, credentials);
+            return new AccessOutput(credentials, validated.Token);
         }
-        catch (XRPCError)
+        catch (DpopException e)
         {
-            throw;
+            Challenge(ctx, e.Error, e.Message);
+            throw new XRPCError(ResponseType.AuthRequired, new ErrorDetail(e.Error, e.Message));
         }
-        catch
+        catch (XRPCError e) when (e.Error == "InvalidToken")
         {
-            throw new XRPCError(new InvalidTokenErrorDetail("Invalid DPoP proof signature"));
+            Challenge(ctx, "invalid_token", e.Message);
+            throw new XRPCError(ResponseType.AuthRequired, new ErrorDetail("InvalidToken", e.Message));
         }
+    }
+
+    // Set as the response starts, because the error handler clears the headers.
+    private static void Challenge(HttpContext ctx, string error, string message)
+    {
+        ctx.Response.OnStarting(() =>
+        {
+            ctx.Response.Headers.WWWAuthenticate = $"DPoP algs=\"ES256\", error=\"{error}\", error_description=\"{message}\"";
+            return Task.CompletedTask;
+        });
     }
 
     private bool IsOAuthToken(string token)
@@ -1020,6 +971,10 @@ public class AuthVerifier
         public string Type => "access";
         public bool IsOAuth { get; init; }
         public IReadOnlyList<string> SpaceGrants { get; init; } = [];
+        /// <summary>What an OAuth session may do outside spaces. Null for other sessions, which aren't limited this way.</summary>
+        public OAuthPermissions? Permissions { get; init; }
+        /// <summary>In a session for a group, the member who approved it. Their roles limit it too.</summary>
+        public GroupMember? Member { get; init; }
     }
 
     public record RefreshCredentials : IAuthCredentials

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using BlueNilePds.Core.CommonWeb.Spaces;
 using BlueNilePds.Core.Crypto.Secp256k1;
@@ -9,6 +10,7 @@ using BlueNilePds.Pds.Config;
 using BlueNilePds.Pds.Xrpc;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -17,6 +19,80 @@ namespace BlueNilePds.ActorStore.Tests;
 
 public class SpaceWriterStorageTests
 {
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AccessChangesTakeTheSameQueriesInALargeGroupAsync(bool deleteRole)
+    {
+        await Assert.That(await CountAccessQueriesAsync(60, deleteRole)).IsEqualTo(await CountAccessQueriesAsync(3, deleteRole));
+    }
+
+    // Everyone also holds a second role that lets them write, so nobody has to be taken out.
+    private static async Task<int> CountAccessQueriesAsync(int people, bool deleteRole)
+    {
+        const string did = "did:plc:testtesttesttesttesttest";
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var queries = new QueryCounter();
+        await using var db = new ActorStoreDb(new DbContextOptionsBuilder<ActorStoreDb>().UseSqlite(connection).AddInterceptors(queries).Options);
+        await db.Database.MigrateAsync();
+        var disk = new BlobStoreFactory(new DiskBlobstoreConfig { Location = Path.GetTempPath(), TempLocation = Path.GetTempPath() }).Create(did);
+        await using var actor = new ActorRepository(db, did, Secp256k1Keypair.Create(exportable: false), disk, NullLogger<ActorRepository>.Instance);
+
+        var policy = AuthorityPolicy.Parse(JsonSerializer.SerializeToElement(new Dictionary<string, object>
+        {
+            ["$type"] = AuthorityPolicy.Group, ["grants"] = new[] { new { role = "poster", write = true }, new { role = "member", write = true } }
+        }));
+        var members = Space($"at:space/{did}/{GroupRecords.MembersSpace}/self");
+        await actor.SpaceAuthority.CreateAsync(members, policy, default);
+        var writes = new List<SpaceWrite> { Write(GroupRecords.Role, "poster", new { }), Write(GroupRecords.Role, "member", new { }) };
+        var names = Enumerable.Range(0, people).Select(index => $"did:web:person{index}.example.test").ToArray();
+        writes.AddRange(names.Select(name => Write(GroupRecords.Membership, name, new { roles = new[] { "poster", "member" }, createdAt = "2026-12-27T00:00:00.000Z" })));
+        await actor.Spaces.ApplyUserWritesAsync(members, writes, true, null, default);
+        for (var index = 0; index < 3; index++)
+        {
+            var space = Space($"at:space/{did}/com.example.forum/s{index}");
+            await actor.SpaceAuthority.CreateAsync(space, policy, default);
+            foreach (var name in names)
+                await actor.SpaceAuthority.RecordWriterAsync(space, name, BlueNilePds.Core.Common.TID.NextStr(), new byte[32], await actor.SpaceAuthority.GetAsync(space, name, default), default);
+        }
+
+        var change = Write(GroupRecords.Membership, names[0], new { roles = new[] { "member" }, createdAt = "2026-12-27T00:00:00.000Z" });
+        if (deleteRole)
+            change = Write(GroupRecords.Role, "poster", null);
+        queries.Count = 0;
+        await actor.Spaces.ApplyUserWritesAsync(members, [change], true, null, default);
+        var count = queries.Count;
+        foreach (var index in Enumerable.Range(0, 3))
+            await Assert.That((await actor.SpaceAuthority.ListWritersAsync(Space($"at:space/{did}/com.example.forum/s{index}"), null, 1000, default)).Count(row => !row.Removed && row.Did != did)).IsEqualTo(people);
+        return count;
+
+        SpaceReference Space(string value) => SpaceReference.TryParse(value, out var space) ? space : throw new InvalidOperationException(value);
+
+        SpaceWrite Write(string collection, string key, object? value)
+        {
+            if (!SpaceRecordUri.TryParse($"{members}/{did}/{collection}/{key}", out var uri))
+                throw new InvalidOperationException(key);
+            if (value is null)
+                return new(uri, SpaceWriteAction.Delete);
+            var record = JsonSerializer.SerializeToNode(value)!.AsObject();
+            record["$type"] = collection;
+            return new(uri, SpaceWriteAction.Put, JsonSerializer.SerializeToElement(record));
+        }
+    }
+
+    private sealed class QueryCounter : DbCommandInterceptor
+    {
+        public int Count { get; set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData,
+            InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Count++;
+            return ValueTask.FromResult(result);
+        }
+    }
+
     [Test]
     public async Task UpgradesExistingStoreAndCommitsInOrderAsync()
     {

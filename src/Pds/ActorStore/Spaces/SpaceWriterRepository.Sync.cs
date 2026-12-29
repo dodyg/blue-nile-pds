@@ -24,7 +24,7 @@ public sealed partial class SpaceWriterRepository
         return _db.SpaceCredentialRevocations.AnyAsync(row => row.Space == space && row.CredentialId == credentialId && row.Expires > now, ct);
     }
 
-    public async Task ClearRecordsAsync(SpaceReference reference, Action<string> authorizeDelete, CancellationToken ct)
+    public async Task ClearRecordsAsync(SpaceReference reference, Action<string> authorizeDelete, CancellationToken ct, Func<Task>? checkAccount = null)
     {
         if (_db.ChangeTracker.HasChanges())
             throw new InvalidOperationException("Clearing a space requires a clean actor context.");
@@ -34,6 +34,11 @@ public sealed partial class SpaceWriterRepository
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
         try
         {
+            if (checkAccount is not null)
+                await checkAccount();
+            if (HoldsGroup(reference) && await IsGroupSpaceAsync(reference, ct))
+                throw Error("InvalidRequest", "A group's meta and members spaces cannot be cleared.");
+
             var repo = await _db.SpaceRepos.FindAsync([space], ct);
             if (repo is null)
                 return;
@@ -42,7 +47,8 @@ public sealed partial class SpaceWriterRepository
             var removed = reference.Authority == _did
                 ? records.Where(row => row.Collection != PolicyCollection && row.Collection != MemberCollection)
                 : records;
-            foreach (var collection in await removed.Select(row => row.Collection).Distinct().ToArrayAsync(ct))
+            var collections = await removed.Select(row => row.Collection).Distinct().ToArrayAsync(ct);
+            foreach (var collection in collections)
                 authorizeDelete(collection);
 
             var links = _db.SpaceRecordBlobs.Where(row => row.Space == space);
@@ -61,6 +67,8 @@ public sealed partial class SpaceWriterRepository
             repo.HashState = hash.GetState();
             _db.SpaceWriterNotifications.Add(new SpaceWriterNotification { Space = space, Rev = repo.Rev, Digest = hash.GetDigest() });
             await _db.SaveChangesAsync(ct);
+            if (reference.Authority == _did && collections.Contains(GroupRecords.Label) && GroupAccessChanged is { } changed)
+                await changed(null, ct);
             await tx.CommitAsync(ct);
         }
         catch

@@ -1,4 +1,7 @@
-﻿using BlueNilePds.Pds.ActorStore.Spaces;
+﻿using BlueNilePds.Host.Services;
+using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Identity;
+using BlueNilePds.Pds.ActorStore;
+using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Core.Did;
 using BlueNilePds.Core.Handle;
 using BlueNilePds.Core.Identity;
@@ -26,10 +29,11 @@ public static class UpdateAccountHandleAdminEndpoints
         HandleManager handleManager,
         SequencerRepository sequencer,
         PlcClient plcClient,
+        SpaceAuthorizationService dids,
         SecretsConfig secretsConfig,
         ServiceConfig serviceConfig,
         ILogger<Program> logger,
-        IDidCache didCache, ActorKemKeys kemKeys)
+        IDidCache didCache, ActorKemKeys kemKeys, ActorRepositoryProvider actors, CancellationToken cancellationToken)
     {
         var did = (string)request.Did;
         if (string.IsNullOrWhiteSpace(did) || string.IsNullOrWhiteSpace(request.Handle))
@@ -45,18 +49,9 @@ public static class UpdateAccountHandleAdminEndpoints
 
         try
         {
-            var signingKeyDid = secretsConfig.PlcRotationKey.Did();
-            var prevCid = await plcClient.GetLastOperationCidAsync(did);
-            var op = await Operations.AtProtoOpAsync(
-                signingKeyDid,
-                handle,
-                serviceConfig.PublicUrl,
-                [secretsConfig.PlcRotationKey.Did()],
-                prevCid,
-                secretsConfig.PlcRotationKey, kemKeys.GetPublicKey(did));
-            await plcClient.SendOperationAsync(did, op);
+            await UpdateHandleEndpoints.PublishAsync(did, handle, plcClient, dids, serviceConfig, secretsConfig, kemKeys, actors, cancellationToken);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not XRPCError)
         {
             logger.LogError(e, "Failed to update PLC handle for {did}", did);
             throw new XRPCError(new InvalidRequestErrorDetail("Failed to update PLC handle"), e);

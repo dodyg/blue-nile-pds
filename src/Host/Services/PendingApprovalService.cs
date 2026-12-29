@@ -56,11 +56,7 @@ public class PendingApprovalService
     {
         var signingKey = Secp256k1Keypair.Create(true);
 
-        string[] rotationKeys = [_secretsConfig.PlcRotationKey.Did()];
-        if (_identityConfig.RecoveryDidKey != null)
-            rotationKeys = [_identityConfig.RecoveryDidKey, .. rotationKeys];
-        if (_identityConfig.EntrywayPlcRotationKey != null)
-            rotationKeys = [_identityConfig.EntrywayPlcRotationKey, .. rotationKeys];
+        var rotationKeys = _identityConfig.RotationKeys(_secretsConfig.PlcRotationKey.Did());
 
         using var kem = SpaceKem.CreateKey();
         var plcCreate = await Core.Did.Operations.CreateOpAsync(signingKey.Did(), handle, _serviceConfig.PublicUrl, rotationKeys, _secretsConfig.PlcRotationKey, SpaceKem.GetPublicKey(kem));

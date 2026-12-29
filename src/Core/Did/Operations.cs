@@ -64,6 +64,37 @@ public static class Operations
         };
     }
 
+    public static AtProtoOp FormatHandleUpdate(AtProtoOp last, string lastCid, string handle, string pds, string signingKey, string? kemKey, string? pendingKemKey = null)
+    {
+        var alsoKnownAs = last.AlsoKnownAs.ToList();
+        var current = alsoKnownAs.FindIndex(name => name.StartsWith("at://", StringComparison.Ordinal));
+        if (current >= 0)
+            alsoKnownAs[current] = EnsureAtProtoPrefix(handle);
+        else
+            alsoKnownAs.Insert(0, EnsureAtProtoPrefix(handle));
+
+        // Earlier versions published the rotation key as the signing key here, so the right one is put back.
+        var methods = new Dictionary<string, string>(last.VerificationMethods);
+        if (last.Services.TryGetValue("atproto_pds", out var service) &&
+            string.Equals(service.Endpoint.TrimEnd('/'), EnsureHttpPrefix(pds).TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+        {
+            methods["atproto"] = signingKey;
+            // A rotation that is published but not confirmed yet stays.
+            if (kemKey is not null && (pendingKemKey is null || methods.GetValueOrDefault(SpaceKem.VerificationMethod) != pendingKemKey))
+                methods[SpaceKem.VerificationMethod] = kemKey;
+        }
+
+        return new AtProtoOp
+        {
+            Type = "plc_operation",
+            VerificationMethods = methods,
+            RotationKeys = last.RotationKeys,
+            AlsoKnownAs = [.. alsoKnownAs],
+            Services = last.Services,
+            Prev = lastCid
+        };
+    }
+
     private static string EnsureAtProtoPrefix(string str)
     {
         if (str.StartsWith("at://"))

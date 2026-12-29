@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.AccountManager.Db;
+using BlueNilePds.Host.Middleware;
 using BlueNilePds.Host.Services;
 using BlueNilePds.Host.Utils;
 using CarpaNet;
@@ -27,6 +28,7 @@ public static class CreateSessionEndpoints
         IdentityConfig identityConfig,
         IdResolver idResolver,
         EntrywayRelayService entrywayRelayService,
+        PasswordAttempts attempts,
         ILogger<Program> logger)
     {
         if (entrywayRelayService.IsConfigured)
@@ -45,8 +47,8 @@ public static class CreateSessionEndpoints
         if (identifier == null || password == null)
             throw new XRPCError(new InvalidRequestErrorDetail("Identifier and password are required"));
 
-        var login = await accountRepository.LoginAsync(identifier, password, allowTakendown);
-        var creds = await accountRepository.CreateSessionAsync(login.Account.Did, login.AppPasswordName, login.AppPasswordScope);
+        var login = await attempts.LoginAsync(context, accountRepository, identifier, password, allowTakendown);
+        var creds = await accountRepository.CreateSessionAsync(login.Account.Did, login.AppPasswordName, login.AppPasswordScope, login.PasswordHash);
         var didDoc = await DidDocForSessionAsync(login.Account.Did, identityConfig, idResolver, logger);
         var (active, status) = AccountStore.FormatAccountStatus(login.Account);
 
