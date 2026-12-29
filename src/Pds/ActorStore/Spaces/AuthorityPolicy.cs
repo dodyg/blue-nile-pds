@@ -16,6 +16,19 @@ public sealed record AuthorityPolicy(string Type, JsonElement Value, bool Publis
 
     public static AuthorityPolicy Parse(JsonElement value)
     {
+        try
+        {
+            return Read(value);
+        }
+        catch (InvalidOperationException)
+        {
+            // Half of a surrogate pair is valid JSON, and can't be read as text.
+            throw Error("InvalidRequest", "The space policy holds text that isn't valid Unicode.");
+        }
+    }
+
+    private static AuthorityPolicy Read(JsonElement value)
+    {
         if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("$type", out var discriminator) ||
             discriminator.ValueKind != JsonValueKind.String)
             throw Error("InvalidRequest", "Expected a typed space policy.");

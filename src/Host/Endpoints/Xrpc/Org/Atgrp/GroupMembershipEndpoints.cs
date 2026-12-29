@@ -68,7 +68,9 @@ public static class GroupMembershipEndpoints
         if (limit is < 1 or > 100)
             throw Error("InvalidRequest", "Expected a limit from 1 through 100.");
 
-        await using var actor = actors.Open(context.GetAuthOutput().AccessCredentials.Did);
+        var auth = context.GetAuthOutput().AccessCredentials;
+        await using var actor = actors.Open(auth.Did);
+        await CheckMemberAsync(auth, actor, ct);
         var requests = await actor.Spaces.ListJoinRequestsAsync(cursor, limit, ct);
         string? next = null;
         if (requests.Count == limit)
@@ -81,9 +83,18 @@ public static class GroupMembershipEndpoints
         if (input.Member is null || !IsDid(input.Member))
             throw Error("InvalidRequest", "Expected a member DID.");
 
-        await using var actor = actors.Open(context.GetAuthOutput().AccessCredentials.Did);
+        var auth = context.GetAuthOutput().AccessCredentials;
+        await using var actor = actors.Open(auth.Did);
+        await CheckMemberAsync(auth, actor, ct);
         await actor.Spaces.RemoveJoinRequestAsync(input.Member, ct);
         return Results.Ok();
+    }
+
+    /// <summary>A member the group has taken down does nothing for it.</summary>
+    internal static async Task CheckMemberAsync(AuthVerifier.AccessCredentials auth, ActorRepository actor, CancellationToken ct)
+    {
+        if (auth.Member is { } member)
+            await actor.Spaces.RequireGroupMemberAsync(member.Did, null, ct);
     }
 
     internal static async Task<T> ReadAsync<T>(HttpContext context, CancellationToken ct) where T : class

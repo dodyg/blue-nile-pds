@@ -41,6 +41,8 @@ public sealed class SpaceFederationService(ActorRepositoryProvider actors, Accou
             // This write isn't announced again, so it is kept for when they may write. A managing app's no stands by itself.
             if (allowed || state.Policy.Type != Managed)
                 await actor.SpaceAuthority.HoldWriterAsync(space, writer, revision, digest, state, ct);
+            else
+                await actor.SpaceAuthority.ForgetHeldWriterAsync(space, writer, ct);
             throw new XRPCError(ResponseType.Forbidden, "NotAuthorized", "The repo may not write to this space.");
         }
 

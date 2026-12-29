@@ -15,7 +15,21 @@ public interface ILexiconDocumentResolver
     Task<JsonElement> ResolveAsync(string nsid, CancellationToken cancellationToken);
 }
 
-public sealed class LexiconDocumentResolver(PublicMetadataClient http, IdResolver identities, IMemoryCache cache)
+/// <summary>Apart from the other caches and limited in size, because any app can name a Lexicon to look up.</summary>
+public sealed class LexiconCache : IDisposable
+{
+    public const long MaxCharacters = 16 * 1024 * 1024;
+    private readonly Microsoft.Extensions.Caching.Memory.MemoryCache _items = new(new MemoryCacheOptions { SizeLimit = MaxCharacters });
+
+    public bool TryGet(string nsid, out JsonElement value) => _items.TryGetValue(nsid, out value);
+
+    public void Set(string nsid, JsonElement value) =>
+        _items.Set(nsid, value, new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(15), Size = nsid.Length + value.GetRawText().Length });
+
+    public void Dispose() => _items.Dispose();
+}
+
+public sealed class LexiconDocumentResolver(PublicMetadataClient http, IdResolver identities, LexiconCache cache)
     : ILexiconDocumentResolver
 {
     public const string Collection = "com.atproto.lexicon.schema";
@@ -30,8 +44,7 @@ public sealed class LexiconDocumentResolver(PublicMetadataClient http, IdResolve
         if (SpacePermission.Parse("space:" + nsid)?.SpaceType != nsid || nsid == "*")
             throw new JsonException("Invalid Lexicon NSID.");
 
-        var cacheKey = "verified-lexicon:" + nsid;
-        if (cache.TryGetValue(cacheKey, out JsonElement cached))
+        if (cache.TryGet(nsid, out var cached))
             return cached;
 
         var labels = nsid.Split('.');
@@ -61,14 +74,15 @@ public sealed class LexiconDocumentResolver(PublicMetadataClient http, IdResolve
             !value.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() != nsid)
             throw new JsonException("The Lexicon proof does not match its requested record.");
 
-        return cache.Set(cacheKey, value, TimeSpan.FromMinutes(15));
+        cache.Set(nsid, value);
+        return value;
     }
 
     private async Task<DidDocument?> ResolveDidAsync(string did, CancellationToken cancellationToken)
     {
         if (did.StartsWith("did:plc:", StringComparison.Ordinal) && did.Length == 32 &&
             did[8..].All(c => c is >= 'a' and <= 'z' or >= '2' and <= '7'))
-            return await identities.DidResolver.ResolveAsync(did);
+            return await identities.DidResolver.ResolveAsync(did).WaitAsync(cancellationToken);
 
         return await http.ResolveWebDidAsync(did, cancellationToken);
     }

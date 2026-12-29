@@ -24,7 +24,7 @@ public sealed partial class SpaceWriterRepository
         return _db.SpaceCredentialRevocations.AnyAsync(row => row.Space == space && row.CredentialId == credentialId && row.Expires > now, ct);
     }
 
-    public async Task ClearRecordsAsync(SpaceReference reference, Action<string> authorizeDelete, CancellationToken ct)
+    public async Task ClearRecordsAsync(SpaceReference reference, Action<string> authorizeDelete, CancellationToken ct, Func<Task>? checkAccount = null)
     {
         if (_db.ChangeTracker.HasChanges())
             throw new InvalidOperationException("Clearing a space requires a clean actor context.");
@@ -34,6 +34,8 @@ public sealed partial class SpaceWriterRepository
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
         try
         {
+            if (checkAccount is not null)
+                await checkAccount();
             if (HoldsGroup(reference) && await IsGroupSpaceAsync(reference, ct))
                 throw Error("InvalidRequest", "A group's meta and members spaces cannot be cleared.");
 

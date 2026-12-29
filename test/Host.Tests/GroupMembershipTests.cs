@@ -149,6 +149,22 @@ public class GroupMembershipTests
     }
 
     [Test]
+    public async Task AnInviteToAMemberDoesNotSurviveTheirRemoval()
+    {
+        using var client = Factory.CreateClient();
+        var group = await GroupAsync(client, "invite");
+        var person = await AccountHelper.CreateAccountAsync(client);
+        await SetRolesAsync(client, group, person, "member");
+        await InviteAsync(client, group, person);
+        await OkAsync(client, group, "deleteRecord", new { space = Members(group), repo = group.Did, collection = GroupRecords.Membership, rkey = person.Did });
+        await Assert.That((await CallAsync(client, person, Join, new { group = group.Did })).Error).IsEqualTo("JoinClosed");
+
+        // One written afterwards is a new decision.
+        await InviteAsync(client, group, person);
+        await Assert.That((await CallAsync(client, person, Join, new { group = group.Did })).Error).IsNull();
+    }
+
+    [Test]
     public async Task TheHostPublishesItsServices()
     {
         using var client = Factory.CreateClient();

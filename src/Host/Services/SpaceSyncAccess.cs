@@ -47,7 +47,7 @@ public sealed class SpaceSyncAccess(AuthVerifier auth, AccountRepository account
             if (access.IsOAuth && !access.SpaceGrants.Any(scope =>
                 SpacePermission.Parse(scope)?.AllowsAction(access.Did, space, SpaceAction.ReadSelf) == true))
                 throw Error("NotAuthorized", "The OAuth grant does not allow reading this space.");
-            if (access.Member?.MayRead(space) == false)
+            if (access.Member?.MayReadOwn(space) == false)
                 throw GroupMember.Refuse("Forbidden", "Your roles don't let you read this space.");
         }
 

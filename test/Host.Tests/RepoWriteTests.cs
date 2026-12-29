@@ -103,6 +103,35 @@ public class RepoWriteTests
         await Assert.That((int)(await write).Status).IsBetween(400, 403);
     }
 
+    [Test]
+    public async Task ASpaceWriteThatWaitedIsRefusedOnceTheAccountIsClosed()
+    {
+        using var client = Factory.CreateClient();
+        var account = await AccountHelper.CreateAccountAsync(client);
+        var (created, _) = await PostAsync(client, account, "com.atproto.space.createSpace",
+            new { spaceType = "com.example.forum", skey = "one", policy = new Dictionary<string, object> { ["$type"] = "com.atproto.personalspace.policy" } });
+        await Assert.That(created).IsEqualTo(HttpStatusCode.OK);
+        var space = $"at:space/{account.Did}/com.example.forum/one";
+        Task<(HttpStatusCode Status, JsonElement Body)> WriteAsync() =>
+            PostAsync(client, account, "com.atproto.space.createRecord", new { space, repo = account.Did, collection = Note, record = Record("late") });
+        await Assert.That((await WriteAsync()).Status).IsEqualTo(HttpStatusCode.OK);
+
+        Task<(HttpStatusCode Status, JsonElement Body)> write, clear;
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var location = scope.ServiceProvider.GetRequiredService<ActorRepositoryProvider>().GetLocation(account.Did).DbLocation;
+            await using var holder = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={location}");
+            await holder.OpenAsync();
+            await using var transaction = await holder.BeginTransactionAsync();
+            write = WriteAsync();
+            clear = PostAsync(client, account, "com.atproto.space.clearRecords", new { space, repo = account.Did });
+            await Task.Delay(1500);
+            await scope.ServiceProvider.GetRequiredService<AccountRepository>().DeactivateAccountAsync(account.Did, null);
+        }
+        await Assert.That((await write).Body.GetProperty("error").GetString()).IsEqualTo("AccountDeactivated");
+        await Assert.That((await clear).Body.GetProperty("error").GetString()).IsEqualTo("AccountDeactivated");
+    }
+
     private static Dictionary<string, object> Record(string text) => new() { ["$type"] = Note, ["text"] = text };
 
     private static JsonElement Without(object body, string? swapRecord)

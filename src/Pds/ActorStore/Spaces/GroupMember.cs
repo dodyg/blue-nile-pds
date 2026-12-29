@@ -71,6 +71,10 @@ public sealed class GroupMember
         return policy.PublicRead || policy.Grants.Any(grant => grant.Read && _roles.Contains(grant.Role));
     }
 
+    /// <summary>Whether they may read what the group itself wrote in a space, such as its invites in people's inboxes. In its own spaces that takes the space's read access.</summary>
+    public bool MayReadOwn(SpaceReference space) =>
+        MayRead(space) || space.Authority != Group && HeldIn(space).Any(item => item.AllowsAction(Group, space, SpaceAction.ReadSelf));
+
     public bool MayWrite(SpaceReference space, SpaceAction action, string collection) =>
         space.Authority != Group && MayDoAnything || HeldIn(space).Any(item => item.AllowsAction(Group, space, action, collection));
 
@@ -225,13 +229,14 @@ public sealed class GroupMember
             var shared = Common(collections, held.Collections ?? []);
             var actions = Writes.Where(action => shared.Length > 0 && wanted.Has(action) && held.Has(action)).ToList();
             var management = wanted.Management.Intersect(held.Management).ToArray();
-            if (actions.Count == 0 && management.Length == 0)
+            // The group's own spaces are read by their policies.
+            var readsOwn = sharedOwner != Group && ReadsOwn(wanted) && ReadsOwn(held);
+            if (actions.Count == 0 && management.Length == 0 && !readsOwn)
                 return null;
             if (actions.Count == 0)
-            {
                 shared = [];
+            if (actions.Count == 0 || readsOwn)
                 actions.Add(SpaceAction.ReadSelf);
-            }
             return SpacePermission.Format(sharedType, sharedOwner, sharedKey, shared, actions, management);
         }
     }
@@ -252,6 +257,8 @@ public sealed class GroupMember
         {
             var places = spaces.Where(held => (held.SpaceType == "*" || held.SpaceType == space.SpaceType) &&
                 (held.Authority == "*" || Owner(held.Authority) == Owner(space.Authority)) && (held.Key == "*" || held.Key == space.Key)).ToArray();
+            if (Owner(space.Authority) != Group && ReadsOwn(space) && !MayDoAnything && !places.Any(ReadsOwn))
+                return false;
             return space.Management.All(operation => places.Any(held => held.Management.Contains(operation))) &&
                 (space.Collections ?? ["*"]).All(collection => Writes.Where(space.Has).All(action =>
                     places.Any(held => held.Has(action) && held.Collections is { } own && (own.Contains("*") || own.Contains(collection)))));
@@ -275,6 +282,8 @@ public sealed class GroupMember
         return [.. _spaces, .. policy.Grants.Where(grant => _roles.Contains(grant.Role)).SelectMany(grant => grant.Permissions).SelectMany(Expand)
             .Select(SpacePermission.Parse).OfType<SpacePermission>().Where(item => item.AllowsPlace(Group, space))];
     }
+
+    private static bool ReadsOwn(SpacePermission permission) => permission.Has(SpaceAction.ReadSelf) || permission.Has(SpaceAction.Read);
 
     private string Owner(string authority)
     {

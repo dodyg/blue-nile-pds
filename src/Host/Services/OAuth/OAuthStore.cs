@@ -62,13 +62,17 @@ public sealed class OAuthStore(AccountManagerDb db, TimeProvider clock)
             .SetProperty(item => item.ExpiresAt, expires).SetProperty(item => item.Did, ""), ct);
     }
 
-    /// <summary>Remembers who signed in to decide for a group. Only the page that gets the returned ticket can go on with it.</summary>
-    public async Task<string?> SetMemberAsync(string id, string memberDid, CancellationToken ct)
+    /// <summary>
+    /// Remembers who signed in to decide for a group. Only the page that gets the returned ticket can go on with it. The hash is the password they
+    /// signed in with here, and null when they signed in at their own server.
+    /// </summary>
+    public async Task<string?> SetMemberAsync(string id, string memberDid, string? passwordHash, CancellationToken ct)
     {
         var ticket = NewSecret();
         var hash = Hash(ticket);
         var now = Now;
-        var changed = await db.AuthorizationRequests.Where(item => item.Id == id && item.CodeHash == null && item.ExpiresAt > now)
+        var changed = await db.AuthorizationRequests.Where(item => item.Id == id && item.CodeHash == null && item.ExpiresAt > now &&
+                (passwordHash == null || db.Accounts.Any(account => account.Did == memberDid && account.PasswordSCrypt == passwordHash)))
             .ExecuteUpdateAsync(set => set.SetProperty(item => item.MemberDid, memberDid).SetProperty(item => item.MemberTicket, hash), ct);
         if (changed != 1)
             return null;
@@ -81,14 +85,15 @@ public sealed class OAuthStore(AccountManagerDb db, TimeProvider clock)
         return await db.AuthorizationRequests.AsNoTracking().Where(item => item.Id == id && item.MemberTicket == hash).Select(item => item.MemberDid).FirstOrDefaultAsync(ct);
     }
 
-    public async Task<string?> ApproveAsync(string id, string did, string? memberDid, OAuthRequest request, CancellationToken ct)
+    public async Task<string?> ApproveAsync(string id, string did, string? memberDid, OAuthRequest request, string? passwordHash, CancellationToken ct)
     {
         var parameters = JsonSerializer.Serialize(request);
         var code = "cod-" + NewSecret();
         var hash = Hash(code);
         var now = Now;
         var expires = now + CodeLifetime;
-        var changed = await db.AuthorizationRequests.Where(item => item.Id == id && item.CodeHash == null && item.ExpiresAt > now).ExecuteUpdateAsync(set => set
+        var changed = await db.AuthorizationRequests.Where(item => item.Id == id && item.CodeHash == null && item.ExpiresAt > now &&
+                (passwordHash == null || db.Accounts.Any(account => account.Did == did && account.PasswordSCrypt == passwordHash))).ExecuteUpdateAsync(set => set
             .SetProperty(item => item.Did, did).SetProperty(item => item.MemberDid, memberDid).SetProperty(item => item.Parameters, parameters)
             .SetProperty(item => item.CodeHash, hash).SetProperty(item => item.CodeExpiresAt, expires), ct);
         if (changed != 1)
@@ -116,6 +121,7 @@ public sealed class OAuthStore(AccountManagerDb db, TimeProvider clock)
             throw InvalidCode();
 
         var id = Guid.NewGuid().ToString("N");
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var claimed = await db.AuthorizationRequests.Where(item => item.Id == row.Id && item.TokenId == null && item.CodeExpiresAt > now)
             .ExecuteUpdateAsync(set => set.SetProperty(item => item.TokenId, id), ct);
         if (claimed != 1)
@@ -138,6 +144,7 @@ public sealed class OAuthStore(AccountManagerDb db, TimeProvider clock)
         };
         db.Tokens.Add(session);
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
         return (session, refresh, request);
     }
 

@@ -121,8 +121,9 @@ public sealed class SpacePermission
     public bool UsesDeclaredCollections(string accountDid, SpaceReference space) =>
         _collections is null && Matches(accountDid, space);
 
-    public bool AllowsListing(string accountDid, string? authority, string? spaceType) =>
-        Key == "*" && (SpaceType == "*" || SpaceType == spaceType) &&
+    /// <summary>A permission for one key only allows a listing that leaves out what no permission allows reading.</summary>
+    public bool AllowsListing(string accountDid, string? authority, string? spaceType, bool filtered = false) =>
+        (Key == "*" || filtered) && (SpaceType == "*" || SpaceType == spaceType) &&
         (Authority == "*" || (Authority == "self" ? accountDid : Authority) == authority) &&
         (_actions.Contains(SpaceAction.ReadSelf) || _actions.Contains(SpaceAction.Read));
 

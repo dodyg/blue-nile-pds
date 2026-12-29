@@ -26,7 +26,11 @@ public static partial class GroupRecords
     // Record keys can't hold the escaped port of a did:web.
     public static string MemberKey(string did) => did.Replace("%3A", ":", StringComparison.Ordinal);
 
-    public static string MemberDid(string key) => IsDid(key) ? key : EncodedPort().Replace(key, "$1%3A$2");
+    /// <summary>Reads a number after the host as its port. It could also be a path, so what is looked up by DID goes through MemberDids.</summary>
+    public static string MemberDid(string key) => EncodedPort().Replace(key, "$1%3A$2");
+
+    /// <summary>Every DID that has this key.</summary>
+    public static string[] MemberDids(string key) => new[] { MemberDid(key), key }.Distinct(StringComparer.Ordinal).ToArray();
 
     public static void Validate(string collection, string key, JsonElement value)
     {
@@ -90,6 +94,6 @@ public static partial class GroupRecords
     [GeneratedRegex(@"\A[a-z-]{3,}\z")]
     private static partial Regex RoleId();
 
-    [GeneratedRegex(@"\A(did:web:[^:]+):(\d+)\z")]
+    [GeneratedRegex(@"\A(did:web:[^:]+):(\d{1,5})(?=:|\z)")]
     private static partial Regex EncodedPort();
 }

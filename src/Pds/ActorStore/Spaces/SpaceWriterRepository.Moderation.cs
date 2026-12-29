@@ -162,20 +162,33 @@ public sealed partial class SpaceWriterRepository
         // In the members space the label itself says it, and a member's repo there only says that they are one.
         if (account == _did || reference.ToString() == MembersSpace)
             return false;
+        return await HasTakedownAsync(account, reference.ToString(), ct);
+    }
 
-        var (space, members, value) = (reference.ToString(), MembersSpace, Encoding.UTF8.GetBytes(Takedown));
+    private async Task<bool> HasTakedownAsync(string account, string space, CancellationToken ct)
+    {
+        var (members, value) = (MembersSpace, Encoding.UTF8.GetBytes(Takedown));
         var labels = await _db.SpaceRecords.FromSqlInterpolated($"SELECT * FROM space_record WHERE Space IN ({space}, {members}) AND Collection = {GroupRecords.Label} AND instr(Content, {value}) > 0")
             .AsNoTracking().Select(row => row.Content).ToListAsync(ct);
         return labels.Select(ReadLabel).Any(label => label.Value == Takedown && label.Uri == account && !label.IsExpired);
     }
 
+    private async Task<List<(string Space, GroupLabel Label)>> TakedownLabelsAsync(CancellationToken ct)
+    {
+        var value = Encoding.UTF8.GetBytes(Takedown);
+        var labels = await _db.SpaceRecords.FromSqlInterpolated($"SELECT * FROM space_record WHERE Space IN (SELECT Space FROM space_authority WHERE Deleted = 0) AND Collection = {GroupRecords.Label} AND instr(Content, {value}) > 0")
+            .AsNoTracking().Select(row => new { row.Space, row.Content }).ToListAsync(ct);
+        return labels.Select(row => (row.Space, Label: ReadLabel(row.Content))).Where(row => row.Label.Value == Takedown).ToList();
+    }
+
+    internal async Task<HashSet<string>> GetLapsedTakedownsAsync(CancellationToken ct) =>
+        (await TakedownLabelsAsync(ct)).Where(row => row.Label.IsExpired).Select(row => row.Label.Uri).ToHashSet(StringComparer.Ordinal);
+
     /// <summary>The accounts this group's labels keep out, with each space they are kept out of.</summary>
     internal async Task<HashSet<(string Space, string Account)>> GetTakedownsAsync(CancellationToken ct)
     {
-        var (members, value) = (MembersSpace, Encoding.UTF8.GetBytes(Takedown));
-        var labels = await _db.SpaceRecords.FromSqlInterpolated($"SELECT * FROM space_record WHERE Space IN (SELECT Space FROM space_authority WHERE Deleted = 0) AND Collection = {GroupRecords.Label} AND instr(Content, {value}) > 0")
-            .AsNoTracking().Select(row => new { row.Space, row.Content }).ToListAsync(ct);
-        var standing = labels.Select(row => (row.Space, Label: ReadLabel(row.Content))).Where(row => row.Label.Value == Takedown && !row.Label.IsExpired).ToArray();
+        var members = MembersSpace;
+        var standing = (await TakedownLabelsAsync(ct)).Where(row => !row.Label.IsExpired).ToArray();
         if (standing.Length == 0)
             return [];
 

@@ -85,6 +85,96 @@ public class GroupSpaceTests
         await Assert.That(await IsWriterAsync(group, kept, space)).IsTrue();
     }
 
+    private static Dictionary<string, object> OpenTo(bool write) => new() { ["$type"] = AuthorityPolicy.Member, ["publicWrite"] = write };
+
+    [Test]
+    public async Task WritersOfAMemberSpaceFollowItsPolicyAndKeepTheirPlace()
+    {
+        using var client = Factory.CreateClient();
+        var owner = await AccountHelper.CreateAccountAsync(client);
+        var (visitor, member) = (await AccountHelper.CreateAccountAsync(client), await AccountHelper.CreateAccountAsync(client));
+        var space = await CreateSpaceAsync(client, owner, PostSpace, OpenTo(write: true));
+        await MemberAsync(client, owner, "putMembers", new { space, members = new[] { new { did = member.Did, read = true, write = true } } });
+        foreach (var writer in new[] { visitor, member })
+            await Assert.That(await NotifyAsync(client, writer, space)).IsTrue();
+
+        await OkAsync(client, owner, "updateSpace", new { space, policy = OpenTo(write: false) });
+        await Assert.That(await IsWriterAsync(owner, visitor, space)).IsFalse();
+        await Assert.That(await IsWriterAsync(owner, member, space)).IsTrue();
+        var written = TID.NextStr();
+        await Assert.That(await NotifyAsync(client, visitor, space, written)).IsFalse();
+
+        await OkAsync(client, owner, "updateSpace", new { space, policy = OpenTo(write: true) });
+        await Assert.That(await IsWriterAsync(owner, visitor, space)).IsTrue();
+        await Assert.That((await WriterAsync(owner, visitor, space))!.RepoRev).IsEqualTo(written);
+    }
+
+    [Test]
+    public async Task SomeoneUnblockedIsListedWhereTheirRepoIs()
+    {
+        using var client = Factory.CreateClient();
+        var (owner, writer) = (await AccountHelper.CreateAccountAsync(client), await AccountHelper.CreateAccountAsync(client));
+        var space = await CreateSpaceAsync(client, owner, PostSpace, OpenTo(write: true));
+        await Assert.That(await NotifyAsync(client, writer, space)).IsTrue();
+        await MemberAsync(client, owner, "putMembers", new { space, members = new[] { new { did = writer.Did, read = true, write = false } } });
+        var written = TID.NextStr();
+        await Assert.That(await NotifyAsync(client, writer, space, written)).IsFalse();
+        await Assert.That(await IsWriterAsync(owner, writer, space)).IsFalse();
+
+        await MemberAsync(client, owner, "removeMembers", new { space, dids = new[] { writer.Did } });
+        await Assert.That(await IsWriterAsync(owner, writer, space)).IsTrue();
+        await Assert.That((await WriterAsync(owner, writer, space))!.RepoRev).IsEqualTo(written);
+    }
+
+    private static async Task MemberAsync(HttpClient client, AccountInfo owner, string method, object body)
+    {
+        using var response = await SendAsync(client, owner.AccessJwt, "com.atproto.memberspace." + method, JsonContent.Create(body));
+        response.EnsureSuccessStatusCode();
+    }
+
+    [Test]
+    public async Task AWebDidWithAPortIsFoundByItsRecordKey()
+    {
+        foreach (var did in new[] { "did:web:example.com%3A8443", "did:web:example.com%3A8443:users:ann", "did:web:example.com", "did:web:example.com:users:ann", "did:plc:abcdefghijklmnopqrstuvwx" })
+            await Assert.That(GroupRecords.MemberDid(GroupRecords.MemberKey(did))).IsEqualTo(did);
+        // A number may be a path as well.
+        await Assert.That(GroupRecords.MemberDids("did:web:example.com:8443")).IsEquivalentTo(new[] { "did:web:example.com%3A8443", "did:web:example.com:8443" });
+
+        const string writer = "did:web:example.com%3A8443";
+        using var client = Factory.CreateClient();
+        var group = await CreateGroupAsync(client);
+        var space = await CreateSpaceAsync(client, group, PostSpace, Policy([Grant("member", read: true, write: true)]));
+        await PutAsync(client, group, GroupRecords.Membership, GroupRecords.MemberKey(writer), new { roles = new[] { "member" }, createdAt = CreatedAt });
+        SpaceReference.TryParse(space, out var reference);
+        async Task<bool> IsListedAsync()
+        {
+            using var scope = Factory.Services.CreateScope();
+            await using var actor = scope.ServiceProvider.GetRequiredService<ActorRepositoryProvider>().Open(group.Did);
+            return (await actor.SpaceAuthority.ListWritersAsync(reference!, null, 100, default)).Any(row => row.Did == writer && !row.Removed);
+        }
+
+        using (var scope = Factory.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<SpaceFederationService>().AdmitAsync(reference!, writer, TID.NextStr(), new byte[32], default);
+        await Assert.That(await IsListedAsync()).IsTrue();
+        await OkAsync(client, group, "deleteRecord", new { space = Members(group), repo = group.Did, collection = GroupRecords.Membership, rkey = GroupRecords.MemberKey(writer) });
+        await Assert.That(await IsListedAsync()).IsFalse();
+    }
+
+    [Test]
+    [Arguments("""{"$type":"\ud800"}""")]
+    [Arguments("""{"$type":"org.atgrp.policy","grants":[{"role":"\ud800"}]}""")]
+    [Arguments("""{"$type":"org.atgrp.policy","grants":[{"role":"member","permissions":["\ud800"]}]}""")]
+    [Arguments("""{"$type":"com.atproto.managedspace.policy","managingApp":"\ud800"}""")]
+    public async Task APolicyWithBrokenTextIsRefused(string policy)
+    {
+        using var client = Factory.CreateClient();
+        var owner = await AccountHelper.CreateAccountAsync(client);
+        using var response = await SendAsync(client, owner.AccessJwt, "com.atproto.space.createSpace",
+            new StringContent($$"""{"spaceType":"{{PostSpace}}","skey":"self","policy":{{policy}}}""", System.Text.Encoding.UTF8, "application/json"));
+        await Assert.That(response.StatusCode).IsEqualTo(System.Net.HttpStatusCode.BadRequest);
+        await Assert.That((await AuthTestHelper.ReadJsonAsync(response)).GetProperty("error").GetString()).IsEqualTo("InvalidRequest");
+    }
+
     [Test]
     public async Task ThePolicyIsPublishedAndAPublicSpaceNeedsNoMembership()
     {

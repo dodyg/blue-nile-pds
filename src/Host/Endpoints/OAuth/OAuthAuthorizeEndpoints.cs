@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BlueNilePds.Host.Configuration;
+using BlueNilePds.Host.Middleware;
 using BlueNilePds.Host.Services;
 using BlueNilePds.Host.Services.OAuth;
 using BlueNilePds.Pds.AccountManager;
@@ -104,7 +105,7 @@ public static class OAuthAuthorizeEndpoints
     }
 
     private static async Task<IResult> DecideAsync(HttpContext context, OAuthClients clients, OAuthStore store, AccountRepository accounts, ServerEnvironment environment,
-        ServiceConfig service, EntrywayRelayService entryway, GroupSignIn groups, CancellationToken ct)
+        ServiceConfig service, EntrywayRelayService entryway, GroupSignIn groups, PasswordAttempts attempts, CancellationToken ct)
     {
         if (entryway.IsConfigured)
             return Results.NotFound();
@@ -125,27 +126,36 @@ public static class OAuthAuthorizeEndpoints
 
         if (form["ticket"].ToString() is { Length: > 0 } ticket)
         {
-            // Their roles may have changed since the page was shown, so what they may give is worked out again.
-            if (await store.FindMemberAsync(found.Id, ticket, ct) is not { } person || await FindGroupAsync(accounts, groups, found.Request, ct) is not { } group ||
-                await groups.OfferAsync(group.Did, person, found.Request, ct) is not { } offer ||
-                await store.ApproveAsync(found.Id, group.Did, offer.Member, offer.Request, ct) is not { } approved)
-                return OAuthPages.Problem(context, environment, "This sign-in request has expired or was already used. Go back to the app and start again.");
-            return Return(context, service, found.Request, "code", approved);
+            try
+            {
+                // Their roles may have changed since the page was shown, so what they may give is worked out again.
+                if (await store.FindMemberAsync(found.Id, ticket, ct) is not { } person || await FindGroupAsync(accounts, groups, found.Request, ct) is not { } group ||
+                    await groups.OfferAsync(group.Did, person, found.Request, ct) is not { } offer ||
+                    await store.ApproveAsync(found.Id, group.Did, offer.Member, offer.Request, null, ct) is not { } approved)
+                    return OAuthPages.Problem(context, environment, "This sign-in request has expired or was already used. Go back to the app and start again.");
+                return Return(context, service, found.Request, "code", approved);
+            }
+            catch (XRPCError e)
+            {
+                return OAuthPages.Problem(context, environment, e.Message);
+            }
         }
 
         var identifier = Identifier(form);
         string? problem = null;
         string? did = null;
+        string? passwordHash = null;
         try
         {
-            var login = await accounts.LoginAsync(identifier, form["password"].ToString());
+            var login = await attempts.LoginAsync(context, accounts, identifier, form["password"].ToString());
             did = login.Account.Did;
+            passwordHash = login.PasswordHash;
             if (login.AppPasswordName is not null)
                 problem = "Use your account password here, not an app password.";
             else if (await FindHintAsync(accounts, found.Request) is { } expected && expected.Did != did)
                 problem = $"The app asked for @{expected.Handle}. Sign in with that account.";
-            else if (IsEmail(found.Request.LoginHint) && await accounts.GetAccountByEmailAsync(found.Request.LoginHint!.ToLowerInvariant(), new AvailabilityFlags(true, true)) is { } named &&
-                named.Did != did)
+            // Not looked up, because the answer would tell whether that address has an account.
+            else if (IsEmail(found.Request.LoginHint) && !string.Equals(found.Request.LoginHint!.Trim(), login.Account.Email, StringComparison.OrdinalIgnoreCase))
                 problem = "The app asked for another account. Sign in with that one.";
         }
         catch (XRPCError e)
@@ -156,14 +166,14 @@ public static class OAuthAuthorizeEndpoints
         if (problem is not null || did is null)
             return await ShowAsync(context, clients, accounts, environment, clientId, requestUri, found.Request, identifier, problem, ct);
 
-        if (await store.ApproveAsync(found.Id, did, null, found.Request, ct) is not { } code)
+        if (await store.ApproveAsync(found.Id, did, null, found.Request, passwordHash, ct) is not { } code)
             return OAuthPages.Problem(context, environment, "This sign-in request has expired or was already used. Go back to the app and start again.");
         return Return(context, service, found.Request, "code", code);
     }
 
     /// <summary>For a group, whoever decides first shows who they are: here, or at their own server.</summary>
     private static async Task<IResult> SignInMemberAsync(HttpContext context, OAuthClients clients, OAuthStore store, AccountRepository accounts, ServerEnvironment environment,
-        EntrywayRelayService entryway, GroupSignIn groups, PersonalSignIn people, CancellationToken ct)
+        EntrywayRelayService entryway, GroupSignIn groups, PersonalSignIn people, PasswordAttempts attempts, CancellationToken ct)
     {
         if (entryway.IsConfigured)
             return Results.NotFound();
@@ -182,7 +192,7 @@ public static class OAuthAuthorizeEndpoints
             return await ShowMemberAsync(context, clients, environment, clientId, requestUri, found.Request, group, null, "Enter your handle.", ct);
 
         // An unknown address is asked for a password too, so that this page doesn't tell which ones have an account.
-        var local = identifier.Contains('@') || await accounts.GetAccountAsync(identifier, new AvailabilityFlags(true, true)) is not null;
+        var local = identifier.Contains('@') || await groups.FindLocalAsync(identifier, ct) is not null;
         if (local && password.Length == 0)
             return await ShowMemberAsync(context, clients, environment, clientId, requestUri, found.Request, group, identifier, null, ct);
 
@@ -206,10 +216,17 @@ public static class OAuthAuthorizeEndpoints
         string problem;
         try
         {
-            var login = await accounts.LoginAsync(identifier, password);
-            if (login.AppPasswordName is null)
-                return await OfferAsync(context, clients, store, environment, groups, clientId, requestUri, found, group, login.Account.Did, ct);
-            problem = "Use your account password here, not an app password.";
+            var login = await attempts.LoginAsync(context, accounts, identifier, password);
+            if (login.AppPasswordName is not null)
+                problem = "Use your account password here, not an app password.";
+            else if (await groups.FindLocalAsync(login.Account.Did, ct) is null)
+                problem = "Your account is on another server. Enter your handle to sign in there.";
+            else if (login.Account.SuspendedAt is not null)
+                problem = "Account has been suspended";
+            else if (login.Account.DeactivatedAt is not null)
+                problem = "Account is deactivated.";
+            else
+                return await OfferAsync(context, clients, store, environment, groups, clientId, requestUri, found, group, login.Account.Did, login.PasswordHash, ct);
         }
         catch (XRPCError e)
         {
@@ -231,9 +248,9 @@ public static class OAuthAuthorizeEndpoints
         try
         {
             if (await people.FinishAsync(pending, context.Request.Query, ct) is { } did)
-                return await OfferAsync(context, clients, store, environment, groups, pending.ClientId, pending.RequestUri, found, group, did, ct);
+                return await OfferAsync(context, clients, store, environment, groups, pending.ClientId, pending.RequestUri, found, group, did, null, ct);
         }
-        catch (PersonalSignInException e)
+        catch (Exception e) when (e is PersonalSignInException or XRPCError)
         {
             problem = e.Message;
         }
@@ -241,13 +258,13 @@ public static class OAuthAuthorizeEndpoints
     }
 
     private static async Task<IResult> OfferAsync(HttpContext context, OAuthClients clients, OAuthStore store, ServerEnvironment environment, GroupSignIn groups, string clientId,
-        string requestUri, (string Id, OAuthRequest Request) found, ActorAccount group, string person, CancellationToken ct)
+        string requestUri, (string Id, OAuthRequest Request) found, ActorAccount group, string person, string? passwordHash, CancellationToken ct)
     {
         if (await groups.OfferAsync(group.Did, person, found.Request, ct) is not { } offer)
             return await ShowMemberAsync(context, clients, environment, clientId, requestUri, found.Request, group, null, $"You aren't a member of @{group.Handle}.", ct);
         if (offer.Request.Space.Sum(scope => scope.Length + 1) > 8192)
             return OAuthPages.Problem(context, environment, "The app asks for more than one session can hold. Try again with an app that asks for less.");
-        if (await store.SetMemberAsync(found.Id, person, ct) is not { } ticket)
+        if (await store.SetMemberAsync(found.Id, person, passwordHash, ct) is not { } ticket)
             return OAuthPages.Problem(context, environment, "This sign-in request has expired or was already used. Go back to the app and start again.");
 
         try

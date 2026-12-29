@@ -93,18 +93,22 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
     public Task UpdateMembersAsync(SpaceReference reference, IReadOnlyList<SpaceMemberChange> changes, CancellationToken ct, string? groupMember = null) =>
         MutateAsync(reference, async (space, token) =>
         {
-            await RequireAsync(reference, groupMember, SpaceManagement.Update, token);
+            var manager = await RequireAsync(reference, groupMember, SpaceManagement.Update, token);
             var row = await FindActiveAsync(space, token);
             var policy = AsMemberPolicy(row);
             foreach (var change in changes.GroupBy(change => change.Did).Select(group => group.Last()))
             {
                 var current = await db.SpaceMembers.FindAsync([space, change.Did], token);
+                var (read, write) = (current?.Read ?? policy.PublicRead, current?.Write ?? policy.PublicWrite);
+                if (manager?.MayRead(reference) == false && ((change.Read ?? policy.PublicRead) && !read || (change.Write ?? policy.PublicWrite) && !write))
+                    throw GroupMember.Refuse("ScopeNotHeld", "Your roles don't have the access you are giving.");
                 if (change.Read is null || change.Write is null)
                 {
                     if (current is not null)
                     {
                         db.SpaceMembers.Remove(current);
-                        await RemoveTrackedWriterAsync(row, change.Did, !policy.PublicWrite, token);
+                        // Someone who was only blocked is listed again where their repo is by now.
+                        await RemoveTrackedWriterAsync(row, change.Did, !policy.PublicWrite || !write, token);
                     }
                     continue;
                 }
@@ -202,7 +206,7 @@ public sealed partial class SpaceAuthorityRepository(ActorStoreDb db, string did
         if (groupMember is null)
             return null;
 
-        var member = await repo.RequireGroupMemberAsync(groupMember, ct);
+        var member = await repo.RequireGroupMemberAsync(groupMember, reference, ct);
         if (!member.MayManage(reference, operation))
             throw GroupMember.Refuse("Forbidden", $"Your roles don't let you {operation.ToString().ToLowerInvariant()} this space.");
         return member;

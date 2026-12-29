@@ -40,7 +40,7 @@ public sealed partial class SpaceWriterRepository
         ApplyUserWritesAsync(reference, writes, requireHostedSpace: false, null, cancellationToken);
 
     public async Task<DefsCommit> ApplyUserWritesAsync(SpaceReference reference, IReadOnlyList<SpaceWrite> writes,
-        bool requireHostedSpace, Action<SpaceWrite>? authorize, CancellationToken cancellationToken, string? groupMember = null)
+        bool requireHostedSpace, Action<SpaceWrite>? authorize, CancellationToken cancellationToken, string? groupMember = null, Func<Task>? checkAccount = null)
     {
         if (writes.Count == 0)
             throw new XRPCError(new InvalidRequestErrorDetail("Expected one or more space writes."));
@@ -49,11 +49,14 @@ public sealed partial class SpaceWriterRepository
 
         return await TransactAsync(async () =>
         {
+            // The account may have been closed while this write waited its turn.
+            if (checkAccount is not null)
+                await checkAccount();
             if (requireHostedSpace)
                 await AssertHostedSpaceAsync(reference, cancellationToken);
             if (groupMember is not null)
             {
-                var member = await RequireGroupMemberAsync(groupMember, cancellationToken);
+                var member = await RequireGroupMemberAsync(groupMember, reference, cancellationToken);
                 await CheckMemberWritesAsync(member, writes, cancellationToken);
                 authorize = RequireMember(member, authorize);
             }

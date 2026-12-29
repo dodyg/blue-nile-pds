@@ -39,7 +39,7 @@ public sealed partial class SpaceWriterRepository
         return roles;
     }
 
-    internal async Task<bool> IsGroupMemberAsync(string memberDid, CancellationToken ct) => await MembershipAsync(memberDid, ct) is not null;
+    public async Task<bool> IsGroupMemberAsync(string memberDid, CancellationToken ct) => await MembershipAsync(memberDid, ct) is not null;
 
     public Task<bool> IsGroupAsync(CancellationToken ct) => IsGroupSpaceAsync(Reference(MembersSpace), ct);
 
@@ -59,8 +59,14 @@ public sealed partial class SpaceWriterRepository
             records.SelectMany(record => GroupRecords.StoredRoles(record, "permissions")), policies);
     }
 
-    public async Task<GroupMember> RequireGroupMemberAsync(string memberDid, CancellationToken ct) =>
-        await GetGroupMemberAsync(memberDid, ct) ?? throw GroupMember.Refuse("Forbidden", "You are no longer a member of this group.");
+    /// <summary>For something they do as the group, in one of its spaces or, without one, in its public repo.</summary>
+    public async Task<GroupMember> RequireGroupMemberAsync(string memberDid, SpaceReference? space, CancellationToken ct)
+    {
+        var member = await GetGroupMemberAsync(memberDid, ct) ?? throw GroupMember.Refuse("Forbidden", "You are no longer a member of this group.");
+        if (await HasTakedownAsync(memberDid, space?.ToString() ?? MembersSpace, ct))
+            throw GroupMember.Refuse("Forbidden", "This group has taken down your account.");
+        return member;
+    }
 
     // Measured against the roles from before the write, so a batch can't first give its author more.
     private async Task CheckMemberWritesAsync(GroupMember member, IReadOnlyList<SpaceWrite> writes, CancellationToken ct)
@@ -82,6 +88,16 @@ public sealed partial class SpaceWriterRepository
                 member.CheckRole(key, before, after);
             else
                 member.CheckMembership(GroupMember.Strings(before, "roles"), GroupMember.Strings(after, "roles"));
+        }
+
+        // Keeping someone out, or letting them back in, takes what putting them out takes.
+        foreach (var write in writes.Where(write => write.Uri.Space.Authority == _did && write.Uri.Collection == GroupRecords.Label))
+        {
+            var labels = (await LabelsAsync(write.Uri.Space.ToString(), [write], ct)).Values.ToList();
+            if (write.Action != SpaceWriteAction.Delete && write.Value is { ValueKind: JsonValueKind.Object } value)
+                labels.Add(ReadLabel(value));
+            foreach (var account in labels.Where(label => label.Value == Takedown && IsDid(label.Uri)).Select(label => label.Uri).Distinct(StringComparer.Ordinal))
+                member.CheckMembership(await GetGroupRolesAsync(account, ct), []);
         }
     }
 
@@ -140,13 +156,15 @@ public sealed partial class SpaceWriterRepository
 
         var roles = writes.Any(write => write.Uri.Collection == GroupRecords.Role);
         var members = writes.Where(write => write.Uri.Collection == GroupRecords.Membership).Select(write => write.Uri.Key).ToHashSet();
-        if (reference.ToString() != MembersSpace || !roles && members.Count == 0)
+        var labels = governed && writes.Any(write => write.Uri.Collection == GroupRecords.Label);
+        if (reference.ToString() != MembersSpace || !roles && !labels && members.Count == 0)
             return await ApplyWithinTransactionAsync(reference, writes, ct, authorize);
 
         var admin = GroupAdmin.None;
         if (governed)
             admin = await FindGroupAdminAsync(ct);
         var changed = await DefinedRolesAsync(writes, ct);
+        var before = await MembershipKeysAsync(members, ct);
         var commit = await ApplyWithinTransactionAsync(reference, writes, ct, authorize);
         changed.SymmetricExceptWith(await DefinedRolesAsync(writes, ct));
         if (governed)
@@ -154,13 +172,17 @@ public sealed partial class SpaceWriterRepository
 
         if (governed)
         {
-            foreach (var write in writes.Where(write => write.Uri.Collection == GroupRecords.Membership))
+            // What counts is where a batch ends: one may take a membership away and give it back.
+            var after = await MembershipKeysAsync(members, ct);
+            foreach (var key in before.Union(after).ToArray())
             {
-                var member = GroupRecords.MemberDid(write.Uri.Key);
-                if (write.Action != SpaceWriteAction.Delete)
+                foreach (var member in GroupRecords.MemberDids(key))
                     await SettleJoinAsync(member, ct);
-                else if (!leaving)
+                if (!after.Contains(key) && !leaving)
+                {
+                    var member = GroupRecords.MemberDid(key);
                     await AddEventAsync(member, null, member, by, Ejection, new { }, DateTimeOffset.UtcNow, ct);
+                }
             }
         }
 
@@ -180,6 +202,13 @@ public sealed partial class SpaceWriterRepository
         return commit;
     }
 
+    private Task<HashSet<string>> MembershipKeysAsync(IReadOnlyCollection<string> keys, CancellationToken ct)
+    {
+        var space = MembersSpace;
+        return _db.SpaceRecords.AsNoTracking().Where(row => row.Space == space && row.Collection == GroupRecords.Membership && EF.Parameter(keys).Contains(row.Rkey))
+            .Select(row => row.Rkey).ToHashSetAsync(ct);
+    }
+
     private async Task<HashSet<string>> DefinedRolesAsync(IReadOnlyList<SpaceWrite> writes, CancellationToken ct)
     {
         var space = MembersSpace;
@@ -190,7 +219,7 @@ public sealed partial class SpaceWriterRepository
             .Select(row => row.Rkey).ToHashSetAsync(ct);
     }
 
-    /// <summary>The most any one member can do to keep the group governed.</summary>
+    /// <summary>The most any one member can do to keep the group governed. One the group has taken down can do nothing.</summary>
     internal async Task<GroupAdmin> FindGroupAdminAsync(CancellationToken ct)
     {
         var space = MembersSpace;
@@ -206,10 +235,13 @@ public sealed partial class SpaceWriterRepository
         if (assigners.Count == 0)
             return best;
 
+        var takenDown = (await TakedownLabelsAsync(ct)).Where(row => row.Space == space && !row.Label.IsExpired).Select(row => row.Label.Uri).ToHashSet(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        await foreach (var content in records.Where(row => row.Collection == GroupRecords.Membership).Select(row => row.Content).AsAsyncEnumerable().WithCancellation(ct))
+        await foreach (var row in records.Where(row => row.Collection == GroupRecords.Membership).Select(row => new { row.Rkey, row.Content }).AsAsyncEnumerable().WithCancellation(ct))
         {
-            var held = GroupRecords.StoredRoles(content, "roles").Where(roles.ContainsKey).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            if (takenDown.Count > 0 && GroupRecords.MemberDids(row.Rkey).Any(takenDown.Contains))
+                continue;
+            var held = GroupRecords.StoredRoles(row.Content, "roles").Where(roles.ContainsKey).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             if (!held.Any(assigners.Contains) || !seen.Add(string.Join(' ', held)))
                 continue;
 

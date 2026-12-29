@@ -52,6 +52,8 @@ public static class BlobEndpoints
         var fileStream = context.Request.Body;
 
         await using var actorRepo = actorRepositoryProvider.Open(did);
+        if (auth.AccessCredentials.Member is { } member)
+            await actorRepo.Spaces.RequireGroupMemberAsync(member.Did, null, cancellationToken);
 
         var key = await actorRepo.Repo.Blob.BlobStore.PutTempAsync(fileStream, cancellationToken);
         Blob blob;

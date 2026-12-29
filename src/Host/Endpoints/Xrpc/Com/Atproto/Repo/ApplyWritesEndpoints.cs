@@ -287,7 +287,7 @@ public static class ApplyWritesEndpoints
         if (auth.Member is { } approver)
         {
             // Their roles may have changed while this write waited its turn.
-            var member = await db.Spaces.RequireGroupMemberAsync(approver.Did, context.RequestAborted);
+            var member = await db.Spaces.RequireGroupMemberAsync(approver.Did, null, context.RequestAborted);
             foreach (var write in writeOps)
             {
                 switch (write)

@@ -22,6 +22,9 @@ public class GroupSignInTests
     private const string Everything = "atproto transition:generic transition:email repo:* blob:*/* account:email?action=manage account:repo?action=manage identity:* " +
         "rpc:com.example.read?aud=* space:com.example.forum?authority=* space:org.atgrp.inbox?authority=*&collection=org.atgrp.invite " + Admin + " " + Spaces;
 
+    private const string Moderating = "space:org.atgrp.members?collection=com.atproto.label.record&collection=org.atgrp.membership " +
+        "rpc?lxm=org.atgrp.listJoinRequests&lxm=org.atgrp.mod.querySubjects&lxm=org.atgrp.mod.querySubjectHistory&lxm=org.atgrp.mod.updateSubject&aud=*";
+
     private static readonly string[] FullRole = ["include:org.atgrp.authManageAdmin", "repo:*", "blob:*/*", Spaces];
     private static readonly AppDirectory Apps = new();
     private static readonly Lazy<WebApplicationFactory<Program>> Groups = new(() => Start("groups.example"));
@@ -31,7 +34,7 @@ public class GroupSignInTests
     {
         lock (Apps)
         {
-            Apps.Documents[App] = AppDirectory.Metadata(App, Callback, Everything);
+            Apps.Documents[App] = AppDirectory.Metadata(App, Callback, Everything + " " + Moderating);
             return Apps.Hosts[host] = Apps.Attach(new HandleFactory(new Dictionary<string, string?>
             {
                 ["Config:PDS_GROUPS_ENABLED"] = "true", ["Config:PDS_HOSTNAME"] = host, ["Config:PDS_SERVICE_HANDLE_DOMAINS:0"] = "." + host.Split('.')[0] + ".test"
@@ -120,6 +123,305 @@ public class GroupSignInTests
     }
 
     [Test]
+    public async Task GivingAMembershipBackInOneBatchIsNoEjection()
+    {
+        using var http = Http();
+        var (group, member) = await GroupAsync(http, FullRole, "*");
+        using var app = NewApp(http);
+        await app.SignInAsMemberAsync(group.Handle, member, "atproto repo:*");
+        var delete = new Dictionary<string, object> { ["$type"] = "com.atproto.space.applyWrites#delete", ["collection"] = GroupRecords.Membership, ["rkey"] = member.Did };
+        var create = (Dictionary<string, object>)Write(GroupRecords.Membership, member.Did, Membership("member", "tested"));
+        create["$type"] = "com.atproto.space.applyWrites#create";
+        await GroupSpaceTests.OkAsync(http, group, "applyWrites", new { space = Members(group), repo = group.Did, writes = new[] { delete, create } });
+        await OkAsync(await app.CallAsync("com.atproto.repo.createRecord", Post(group)));
+        await Assert.That(await EventsAsync(group, member)).DoesNotContain(SpaceWriterRepository.Ejection);
+
+        await GroupSpaceTests.OkAsync(http, group, "applyWrites", new { space = Members(group), repo = group.Did, writes = new[] { delete } });
+        using var refused = await app.CallAsync("com.atproto.repo.createRecord", Post(group));
+        await Assert.That(refused.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
+        await Assert.That(await EventsAsync(group, member)).Contains(SpaceWriterRepository.Ejection);
+    }
+
+    private static async Task<string[]> EventsAsync(AccountInfo group, AccountInfo member)
+    {
+        using var scope = Groups.Value.Services.CreateScope();
+        await using var actor = scope.ServiceProvider.GetRequiredService<BlueNilePds.Pds.ActorStore.ActorRepositoryProvider>().Open(group.Did);
+        return (await actor.Spaces.ListModEventsAsync(member.Did, null, null, false, null, 100, default)).Select(item => item.Type).ToArray();
+    }
+
+    [Test]
+    [Arguments("takendown")]
+    [Arguments("suspended")]
+    [Arguments("deactivated")]
+    public async Task AMemberWhoseAccountIsClosedStopsActingForTheGroup(string status)
+    {
+        using var http = Http();
+        var (group, member) = await GroupAsync(http, FullRole, "*");
+        using var app = NewApp(http);
+        await app.SignInAsMemberAsync(group.Handle, member, "atproto repo:*");
+        async Task<string> MemberPageAsync()
+        {
+            using var other = NewApp(http);
+            var uri = (await other.PushAsync("atproto repo:*", hint: group.Handle)).Body.GetProperty("request_uri").GetString()!;
+            using var page = await other.PostPageAsync("/oauth/authorize/member", ("request_uri", uri), ("identifier", member.Handle), ("password", member.Password!));
+            return await page.Content.ReadAsStringAsync();
+        }
+
+        await SetStatusAsync(member, status, true);
+        await RefusedAsync(await app.CallAsync("com.atproto.repo.createRecord", Post(group)), "InvalidToken");
+        await RefusedAsync(await app.CallAsync("com.atproto.server.getSession"), "InvalidToken");
+        await Assert.That((await app.RenewAsync()).Body.GetProperty("error").GetString()).IsEqualTo("invalid_grant");
+        await Assert.That(await MemberPageAsync()).Contains("role=\"alert\"").And.DoesNotContain("name=\"ticket\"");
+
+        // Nothing was taken from them for good.
+        await SetStatusAsync(member, status, false);
+        await Assert.That((await app.RenewAsync()).Status).IsEqualTo(HttpStatusCode.OK);
+        await OkAsync(await app.CallAsync("com.atproto.repo.createRecord", Post(group)));
+        await Assert.That(await MemberPageAsync()).Contains("name=\"ticket\"");
+    }
+
+    private static async Task SetStatusAsync(AccountInfo account, string status, bool closed)
+    {
+        using var scope = Groups.Value.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BlueNilePds.Pds.AccountManager.Db.AccountManagerDb>();
+        var actor = db.Actors.Single(item => item.Did == account.Did);
+        DateTime? since = null;
+        string? takedown = null;
+        if (closed)
+            (since, takedown) = (DateTime.UtcNow, "test");
+        switch (status)
+        {
+            case "takendown": actor.TakedownRef = takedown; break;
+            case "suspended": actor.SuspendedAt = since; break;
+            default: actor.DeactivatedAt = since; break;
+        }
+        await db.SaveChangesAsync();
+    }
+
+    [Test]
+    public async Task SomeoneWhoMovedAwaySignsInAtTheirNewServer()
+    {
+        using var http = Http();
+        using var home = Http(People);
+        var (group, _) = await GroupAsync(http, []);
+        var person = await PersonAsync(home, "people");
+        await SetRolesAsync(http, group, person, "member", "admin");
+        // What is left here of the account.
+        using (var scope = Groups.Value.Services.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<BlueNilePds.Pds.AccountManager.AccountRepository>()
+                .CreateAccountAsync(person.Did, person.Handle, person.Email, "password-from-before", "bafy", "3jzfcijpj2z2a", null, true);
+            await Assert.That(await scope.ServiceProvider.GetRequiredService<BlueNilePds.Host.Services.OAuth.GroupSignIn>().MayActAsync(person.Did, default)).IsTrue();
+        }
+
+        using var app = NewApp(http);
+        async Task<string> PageAsync(string identifier, string password)
+        {
+            app.Verifier = OAuthTestClient.NewId();
+            var uri = (await app.PushAsync("atproto repo:*", hint: group.Handle)).Body.GetProperty("request_uri").GetString()!;
+            using var page = await app.PostPageAsync("/oauth/authorize/member", ("request_uri", uri), ("identifier", identifier), ("password", password));
+            return await page.Content.ReadAsStringAsync();
+        }
+
+        await Assert.That(await PageAsync(person.Did, "")).Contains("Sign in at people.example");
+        await Assert.That(await PageAsync(person.Email!, "password-from-before")).Contains("Your account is on another server.").And.DoesNotContain("name=\"ticket\"");
+    }
+
+    [Test]
+    public async Task ATakedownInTheGroupStopsAMemberFromWritingAsIt()
+    {
+        using var http = Http();
+        var (group, member) = await GroupAsync(http, FullRole, "*");
+        await CreateSpaceAsync(http, group, Posts, Policy([Grant("member", read: true, write: true)]), "one");
+        await CreateSpaceAsync(http, group, Posts, Policy([Grant("member", read: true, write: true)]), "two");
+        string Space(string key) => $"at:space/{group.Did}/{Posts}/{key}";
+        object InSpace(string key) => new { space = Space(key), repo = group.Did, collection = "com.example.post", record = new Dictionary<string, object> { ["$type"] = "com.example.post" } };
+        Task LabelAsync(string space) => GroupSpaceTests.OkAsync(http, group, "putRecord", new
+        {
+            space, repo = group.Did, collection = GroupRecords.Label, rkey = "3jzfcijpj2z2a",
+            record = Typed(GroupRecords.Label, new { uri = member.Did, val = "!takedown", cts = CreatedAt })
+        });
+        using var app = NewApp(http);
+        await app.SignInAsMemberAsync(group.Handle, member, Everything);
+        await OkAsync(await app.CallAsync("com.atproto.space.createRecord", InSpace("one")));
+
+        await LabelAsync(Space("one"));
+        await RefusedAsync(await app.CallAsync("com.atproto.space.createRecord", InSpace("one")), "Forbidden");
+        await OkAsync(await app.CallAsync("com.atproto.space.createRecord", InSpace("two")));
+        await OkAsync(await app.CallAsync("com.atproto.repo.createRecord", Post(group)));
+
+        await LabelAsync(Members(group));
+        await RefusedAsync(await app.CallAsync("com.atproto.space.createRecord", InSpace("two")), "Forbidden");
+        await RefusedAsync(await app.CallAsync("com.atproto.repo.createRecord", Post(group)), "Forbidden");
+        await RefusedAsync(await app.CallAsync("com.atproto.space.deleteSpace", new { space = Space("two") }), "Forbidden");
+        await RefusedAsync(await DeleteAsync(app, group, GroupRecords.Label, "3jzfcijpj2z2a"), "Forbidden");
+        await OkAsync(await app.CallAsync("com.atproto.space.getSpace", query: "?space=" + Uri.EscapeDataString(Space("two"))));
+
+        await GroupSpaceTests.OkAsync(http, group, "deleteRecord", new { space = Members(group), repo = group.Did, collection = GroupRecords.Label, rkey = "3jzfcijpj2z2a" });
+        await OkAsync(await app.CallAsync("com.atproto.repo.createRecord", Post(group)));
+    }
+
+    [Test]
+    public async Task AModeratorTakesDownOnlyThoseTheyCouldPutOut()
+    {
+        using var http = Http();
+        var (group, member) = await GroupAsync(http, ["include:org.atgrp.authModerate"], "member");
+        var (owner, plain) = (await PersonAsync(http), await PersonAsync(http));
+        await SetRolesAsync(http, group, owner, "member", "admin");
+        await SetRolesAsync(http, group, plain, "member");
+        using var app = NewApp(http);
+        await app.SignInAsMemberAsync(group.Handle, member, "atproto " + Moderating);
+        Task<HttpResponseMessage> LabelAsync(string key, AccountInfo who, string value) =>
+            SetAsync(app, group, GroupRecords.Label, key, new { uri = who.Did, val = value, cts = CreatedAt });
+
+        await RefusedAsync(await LabelAsync("3jzfcijpj2z2a", owner, "!takedown"), "NotAssignable");
+        await OkAsync(await LabelAsync("3jzfcijpj2z2a", owner, "!hide"));
+        await RefusedAsync(await LabelAsync("3jzfcijpj2z2a", owner, "!takedown"), "NotAssignable");
+        await OkAsync(await LabelAsync("3jzfcijpj2z2b", plain, "!takedown"));
+        await OkAsync(await DeleteAsync(app, group, GroupRecords.Label, "3jzfcijpj2z2b"));
+
+        // Nor do they undo what the group decided about someone above them.
+        await PutAsync(http, group, GroupRecords.Label, "3jzfcijpj2z2c", new { uri = owner.Did, val = "!takedown", cts = CreatedAt });
+        await RefusedAsync(await DeleteAsync(app, group, GroupRecords.Label, "3jzfcijpj2z2c"), "NotAssignable");
+        await RefusedAsync(await LabelAsync("3jzfcijpj2z2c", plain, "!hide"), "NotAssignable");
+    }
+
+    [Test]
+    public async Task TheLastAdminCannotBeTakenDown()
+    {
+        using var http = Http();
+        var (group, first) = await GroupAsync(http, []);
+        var second = await PersonAsync(http);
+        await SetRolesAsync(http, group, second, "member", "admin");
+        object Takedown(string did, string key) => new
+        {
+            space = Members(group), repo = group.Did, collection = GroupRecords.Label, rkey = key, record = Typed(GroupRecords.Label, new { uri = did, val = "!takedown", cts = CreatedAt })
+        };
+        Task<HttpResponseMessage> AskAsync(string method, object body) =>
+            http.SendAsync(AuthTestHelper.CreateJsonRequest(HttpMethod.Post, "/xrpc/com.atproto.space." + method, body).WithAuth("Bearer " + group.AccessJwt));
+
+        var admins = await AdminsAsync(group);
+        await Assert.That(admins.Length).IsEqualTo(2);
+        await OkAsync(await AskAsync("putRecord", Takedown(admins[0], "3jzfcijpj2z2a")));
+        await RefusedAsync(await AskAsync("putRecord", Takedown(admins[1], "3jzfcijpj2z2b")), "LastAdmin");
+        await RefusedAsync(await AskAsync("deleteRecord", new { space = Members(group), repo = group.Did, collection = GroupRecords.Membership, rkey = admins[1] }), "LastAdmin");
+        await OkAsync(await AskAsync("putRecord", Takedown(first.Did, "3jzfcijpj2z2b")));
+        await OkAsync(await AskAsync("deleteRecord", new { space = Members(group), repo = group.Did, collection = GroupRecords.Label, rkey = "3jzfcijpj2z2a" }));
+        await OkAsync(await AskAsync("putRecord", Takedown(admins[1], "3jzfcijpj2z2b")));
+    }
+
+    private static async Task<string[]> AdminsAsync(AccountInfo group)
+    {
+        using var scope = Groups.Value.Services.CreateScope();
+        await using var actor = scope.ServiceProvider.GetRequiredService<BlueNilePds.Pds.ActorStore.ActorRepositoryProvider>().Open(group.Did);
+        SpaceReference.TryParse(Members(group), out var space);
+        var records = await actor.Spaces.ListRecordsAsync(space, GroupRecords.Membership, null, 100, false, default);
+        return records.Where(record => System.Text.Encoding.UTF8.GetString(record.Content).Contains("admin", StringComparison.Ordinal)).Select(record => record.Rkey).ToArray();
+    }
+
+    [Test]
+    public async Task ATakenDownMemberDoesNothingForTheGroup()
+    {
+        using var http = Http();
+        var (group, member) = await GroupAsync(http, FullRole, "*");
+        using var app = NewApp(http);
+        await app.SignInAsMemberAsync(group.Handle, member, Everything + " " + Moderating);
+        Task<HttpResponseMessage> UploadAsync() => app.CallAsync("com.atproto.repo.uploadBlob", content: new StringContent("a file", System.Text.Encoding.UTF8, "text/plain"));
+        await OkAsync(await UploadAsync());
+        await OkAsync(await app.CallAsync("org.atgrp.listJoinRequests"));
+
+        await PutAsync(http, group, GroupRecords.Label, "3jzfcijpj2z2a", new { uri = member.Did, val = "!takedown", cts = CreatedAt });
+        await RefusedAsync(await UploadAsync(), "Forbidden");
+        await RefusedAsync(await app.CallAsync("org.atgrp.mod.updateSubject", new { subject = member.Did, status = "resolved" }), "Forbidden");
+        await RefusedAsync(await app.CallAsync("org.atgrp.denyJoinRequest", new { member = member.Did }), "Forbidden");
+        await RefusedAsync(await app.CallAsync("org.atgrp.listJoinRequests"), "Forbidden");
+        await RefusedAsync(await app.CallAsync("org.atgrp.mod.querySubjects"), "Forbidden");
+        await RefusedAsync(await app.CallAsync("org.atgrp.mod.querySubjectHistory", query: "?subject=" + member.Did), "Forbidden");
+    }
+
+    [Test]
+    public async Task ASessionSurvivesWhenTheMembersAccountCannotBeChecked()
+    {
+        using var http = Http();
+        var (group, member) = await GroupAsync(http, FullRole, "*");
+        using var app = NewApp(http);
+        await app.SignInAsMemberAsync(group.Handle, member, "atproto repo:*");
+        await SetStatusAsync(member, "deactivated", true);
+        using (var scope = Groups.Value.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<BlueNilePds.Core.Identity.IDidCache>().ClearEntryAsync(member.Did);
+        HandleFactory.Down[member.Did] = true;
+        try
+        {
+            using (var call = await app.CallAsync("com.atproto.repo.createRecord", Post(group)))
+                await Assert.That(call.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
+            var (status, body) = await app.RenewAsync();
+            await Assert.That(status).IsEqualTo(HttpStatusCode.ServiceUnavailable);
+            await Assert.That(body.GetProperty("error").GetString()).IsEqualTo("temporarily_unavailable");
+        }
+        finally
+        {
+            HandleFactory.Down.TryRemove(member.Did, out _);
+        }
+
+        await Assert.That((await app.RenewAsync()).Body.GetProperty("error").GetString()).IsEqualTo("invalid_grant").Because("now it is known to be closed");
+        await SetStatusAsync(member, "deactivated", false);
+        await Assert.That((await app.RenewAsync()).Status).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    [Test]
+    public async Task AManagerAddsNobodyToASpaceTheyCannotRead()
+    {
+        using var http = Http();
+        var (group, member) = await GroupAsync(http, ["space:*?manage=update"]);
+        var other = await PersonAsync(http);
+        var space = await CreateSpaceAsync(http, group, "com.example.closed", new Dictionary<string, object> { ["$type"] = AuthorityPolicy.Member });
+        using var app = NewApp(http);
+        await app.SignInAsMemberAsync(group.Handle, member, Everything);
+        Task<HttpResponseMessage> PutMemberAsync(AccountInfo who, bool read, bool write) =>
+            app.CallAsync("com.atproto.memberspace.putMembers", new { space, members = new[] { new { did = who.Did, read, write } } });
+
+        await RefusedAsync(await PutMemberAsync(member, true, true), "ScopeNotHeld");
+        await RefusedAsync(await PutMemberAsync(other, false, true), "ScopeNotHeld");
+        using (var given = AuthTestHelper.CreateJsonRequest(HttpMethod.Post, "/xrpc/com.atproto.memberspace.putMembers", new { space, members = new[] { new { did = other.Did, read = true, write = true } } })
+            .WithAuth("Bearer " + group.AccessJwt))
+            await OkAsync(await http.SendAsync(given));
+        // Taking access away is what they may do.
+        await OkAsync(await PutMemberAsync(other, true, false));
+        await RefusedAsync(await PutMemberAsync(other, true, true), "ScopeNotHeld");
+        await OkAsync(await app.CallAsync("com.atproto.memberspace.removeMembers", new { space, dids = new[] { other.Did } }));
+    }
+
+    [Test]
+    public async Task WhoeverManagesMembersSeesTheInvites()
+    {
+        using var http = Http();
+        var (group, member) = await GroupAsync(http, ["include:org.atgrp.authManageMembers"], "member");
+        var (_, plain) = await GroupAsync(http, []);
+        await SetRolesAsync(http, group, plain, "member");
+        var person = await PersonAsync(http);
+        var inbox = $"at:space/{person.Did}/{GroupRecords.InboxSpace}/self";
+        const string scope = "atproto space:org.atgrp.inbox?authority=*&collection=org.atgrp.invite";
+        using var app = NewApp(http);
+        var granted = (await app.SignInAsMemberAsync(group.Handle, member, scope)).GetProperty("scope").GetString()!;
+        await Assert.That(granted).Contains("action=read_self").And.DoesNotContain("action=read&");
+        await OkAsync(await app.CallAsync("com.atproto.space.createRecord",
+            new { space = inbox, repo = group.Did, collection = GroupRecords.Invite, record = Typed(GroupRecords.Invite, new { createdAt = CreatedAt }) }));
+
+        var query = $"?space={Uri.EscapeDataString(inbox)}&repo={group.Did}&collection={GroupRecords.Invite}";
+        using (var records = await app.CallAsync("com.atproto.space.listRecords", query: query))
+            await Assert.That(await records.Content.ReadAsStringAsync()).Contains(GroupRecords.Invite);
+        using (var spaces = await app.CallAsync("com.atproto.space.listSpaces", query: "?spaceType=" + GroupRecords.InboxSpace))
+            await Assert.That(await spaces.Content.ReadAsStringAsync()).Contains(inbox);
+        using (var delegation = await app.CallAsync("com.atproto.space.getDelegationToken", query: "?space=" + Uri.EscapeDataString(inbox)))
+            await Assert.That(delegation.IsSuccessStatusCode).IsFalse();
+
+        using var others = NewApp(http);
+        await others.SignInAsMemberAsync(group.Handle, plain, scope);
+        using var hidden = await others.CallAsync("com.atproto.space.listRecords", query: query);
+        await Assert.That(hidden.IsSuccessStatusCode).IsFalse();
+    }
+
+    [Test]
     public async Task NobodyGivesMoreThanTheyHold()
     {
         using var http = Http();
@@ -147,6 +449,7 @@ public class GroupSignInTests
             ("helper", new { permissions = new[] { "blob:*/*" } }, "ScopeNotHeld"), ("helper", new { permissions = new[] { "space:*?collection=*" } }, "ScopeNotHeld"),
             ("helper", new { permissions = new[] { "space:*?manage=delete" } }, "ScopeNotHeld"), ("helper", new { permissions = new[] { "rpc:com.example.read?aud=*" } }, "ScopeNotHeld"),
             ("helper", new { permissions = new[] { "identity:*" } }, "ScopeNotHeld"), ("helper", new { permissions = new[] { "include:com.example.unknownSet" } }, "ScopeNotHeld"),
+            ("helper", new { permissions = new[] { "space:com.example.other?authority=*&action=read_self" } }, "ScopeNotHeld"),
             ("helper", new { permissions = new[] { "transition:generic" } }, "ScopeNotHeld"), ("helper", new { permissions = new[] { "nonsense" } }, "ScopeNotHeld")
         })
             await RefusedAsync(await SetAsync(app, group, GroupRecords.Role, role, record), error);
@@ -205,10 +508,7 @@ public class GroupSignInTests
         var author = await PersonAsync(http);
         await SetRolesAsync(http, group, author, "member");
         using var app = NewApp(http);
-        const string scope = "atproto space:org.atgrp.members?collection=com.atproto.label.record&collection=org.atgrp.membership " +
-            "rpc?lxm=org.atgrp.listJoinRequests&lxm=org.atgrp.mod.querySubjects&lxm=org.atgrp.mod.querySubjectHistory&lxm=org.atgrp.mod.updateSubject&aud=*";
-        Apps.Documents[App] = AppDirectory.Metadata(App, Callback, Everything + " " + scope);
-        await app.SignInAsMemberAsync(group.Handle, member, scope);
+        await app.SignInAsMemberAsync(group.Handle, member, "atproto " + Moderating);
 
         var label = new Dictionary<string, object> { ["uri"] = author.Did, ["val"] = "!hide", ["cts"] = CreatedAt };
         await OkAsync(await SetAsync(app, group, "com.atproto.label.record", "3jzfcijpj2z2a", label));
@@ -455,6 +755,8 @@ public class GroupSignInTests
 internal sealed class HandleFactory(IReadOnlyDictionary<string, string?> config) : TestWebAppFactory(config)
 {
     public static System.Collections.Concurrent.ConcurrentDictionary<string, string> Handles { get; } = new();
+    /// <summary>DIDs that can't be resolved at the moment.</summary>
+    public static System.Collections.Concurrent.ConcurrentDictionary<string, bool> Down { get; } = new();
 
     protected override HttpClient CreateExternalHttpClient() => new(new Resolver(base.CreateExternalHttpClient())) { Timeout = TimeSpan.FromSeconds(5) };
 
@@ -465,6 +767,8 @@ internal sealed class HandleFactory(IReadOnlyDictionary<string, string?> config)
             if (request.RequestUri!.AbsolutePath == "/xrpc/com.atproto.identity.resolveHandle" &&
                 Handles.TryGetValue(Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(request.RequestUri.Query)["handle"].ToString(), out var did))
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($$"""{"did":"{{did}}"}""") };
+            if (Down.ContainsKey(request.RequestUri.AbsolutePath.Trim('/')))
+                throw new HttpRequestException("The directory is down.");
             using var copy = new HttpRequestMessage(request.Method, request.RequestUri) { Content = request.Content };
             return await rest.SendAsync(copy, cancellationToken);
         }

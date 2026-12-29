@@ -13,8 +13,14 @@ public sealed record ResolvedSpacePermissions(string[] Grants, SpacePermissionSe
 
 public sealed class SpacePermissionResolver(ILexiconDocumentResolver lexicons, ServerEnvironment environment)
 {
+    private const int MaxSets = 16;
+    /// <summary>For everything one request looks up. Whoever publishes a Lexicon decides how slowly it answers.</summary>
+    public static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(15);
+
     public async Task<ResolvedSpacePermissions> ResolveAsync(string scope, CancellationToken cancellationToken)
     {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(TimeLimit);
         var grants = new HashSet<string>(StringComparer.Ordinal);
         var others = new HashSet<string>(StringComparer.Ordinal);
         var sets = new List<SpacePermissionSetConsent>();
@@ -50,8 +56,10 @@ public sealed class SpacePermissionResolver(ILexiconDocumentResolver lexicons, S
                 !item.StartsWith("include?", StringComparison.Ordinal))
                 continue;
 
+            if (sets.Count == MaxSets)
+                throw new JsonException("Too many permission sets.");
             var (id, audience) = GetSetId(item);
-            var document = await lexicons.ResolveAsync(id, cancellationToken);
+            var document = await lexicons.ResolveAsync(id, limit.Token);
             var set = ReadSet(id, audience, document);
             if (!environment.PDS_SPACES_ENABLED && set.Grants.Count > 0)
                 throw new JsonException("Spaces permissions are disabled.");

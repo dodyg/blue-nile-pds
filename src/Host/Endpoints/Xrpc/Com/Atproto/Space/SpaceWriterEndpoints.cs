@@ -48,7 +48,7 @@ public static class SpaceWriterEndpoints
         var result = ValidateRecord(uri, input.Record, input.Validate, environment);
         var authorize = await AuthorizerAsync(auth, space, lexicons, ct);
         await using var actor = actors.Open(auth.Did);
-        await actor.Spaces.ApplyUserWritesAsync(space, [new(uri, action, input.Record)], true, authorize, ct, auth.Member?.Did);
+        await actor.Spaces.ApplyUserWritesAsync(space, [new(uri, action, input.Record)], true, authorize, ct, auth.Member?.Did, StillOpen(context, auth.Did));
         return Results.Json(result, SpaceWireJson.Options);
     }
 
@@ -59,8 +59,8 @@ public static class SpaceWriterEndpoints
         var uri = ParseRecord(space, auth.Did, input.Collection, input.Rkey, SpaceWriteAction.Delete);
         var authorize = await AuthorizerAsync(auth, space, lexicons, ct);
         await using var actor = actors.Open(auth.Did);
-        await actor.Spaces.ApplyUserWritesAsync(space, [new(uri, SpaceWriteAction.Delete)], true, authorize, ct, auth.Member?.Did);
-        await EndSessionsAsync(sessions, space, [new(uri, SpaceWriteAction.Delete)], ct);
+        await actor.Spaces.ApplyUserWritesAsync(space, [new(uri, SpaceWriteAction.Delete)], true, authorize, ct, auth.Member?.Did, StillOpen(context, auth.Did));
+        await EndSessionsAsync(sessions, actor.Spaces, space, [new(uri, SpaceWriteAction.Delete)], ct);
         return Results.Json(new { });
     }
 
@@ -103,8 +103,8 @@ public static class SpaceWriterEndpoints
         {
             var authorize = await AuthorizerAsync(auth, space, lexicons, ct);
             await using var actor = actors.Open(auth.Did);
-            await actor.Spaces.ApplyUserWritesAsync(space, writes, true, authorize, ct, auth.Member?.Did);
-            await EndSessionsAsync(sessions, space, writes, ct);
+            await actor.Spaces.ApplyUserWritesAsync(space, writes, true, authorize, ct, auth.Member?.Did, StillOpen(context, auth.Did));
+            await EndSessionsAsync(sessions, actor.Spaces, space, writes, ct);
         }
         return Results.Json(new { results }, SpaceWireJson.Options);
     }
@@ -115,17 +115,24 @@ public static class SpaceWriterEndpoints
         var (auth, space) = Target(context, input.Space, input.Repo);
         var authorize = await CollectionAuthorizerAsync(auth, space, lexicons, ct);
         await using var actor = actors.Open(auth.Did);
-        await actor.Spaces.ClearRecordsAsync(space, collection => authorize(SpaceAction.Delete, collection), ct);
+        await actor.Spaces.ClearRecordsAsync(space, collection => authorize(SpaceAction.Delete, collection), ct, StillOpen(context, auth.Did));
         return Results.Json(new { });
     }
 
+    private static Func<Task> StillOpen(HttpContext context, string did) => () => context.RequestServices.GetRequiredService<AuthVerifier>().CheckAccountAsync(did);
+
     // Without a membership they are refused anyway. This keeps them from working again if the person comes back.
-    private static async Task EndSessionsAsync(OAuthStore sessions, SpaceReference space, IReadOnlyList<SpaceWrite> writes, CancellationToken ct)
+    private static async Task EndSessionsAsync(OAuthStore sessions, SpaceWriterRepository repo, SpaceReference space, IReadOnlyList<SpaceWrite> writes, CancellationToken ct)
     {
         if (space.SpaceType != GroupRecords.MembersSpace)
             return;
         foreach (var write in writes.Where(write => write.Action == SpaceWriteAction.Delete && write.Uri.Collection == GroupRecords.Membership))
-            await sessions.EndMemberAsync(space.Authority, GroupRecords.MemberDid(write.Uri.Key), ct);
+        {
+            if (await repo.IsGroupMemberAsync(write.Uri.Key, ct))
+                continue;
+            foreach (var member in GroupRecords.MemberDids(write.Uri.Key))
+                await sessions.EndMemberAsync(space.Authority, member, ct);
+        }
     }
 
     private static (AuthVerifier.AccessCredentials Auth, SpaceReference Space) Target(HttpContext context, string? space, string? repo)

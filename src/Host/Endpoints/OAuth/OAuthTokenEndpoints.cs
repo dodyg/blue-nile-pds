@@ -9,6 +9,7 @@ using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.AccountManager.Db;
 using BlueNilePds.Pds.ActorStore;
 using BlueNilePds.Pds.Config;
+using BlueNilePds.Pds.Xrpc;
 using Microsoft.IdentityModel.Tokens;
 
 namespace BlueNilePds.Host.Endpoints.OAuth;
@@ -53,7 +54,7 @@ public static class OAuthTokenEndpoints
     }
 
     private static Task<IResult> TokenAsync(HttpContext context, OAuthClients clients, OAuthStore store, SpacePermissionResolver permissions, DpopVerifier dpop,
-        AccountRepository accounts, ActorRepositoryProvider actors, ServiceConfig service, SecretsConfig secrets, TimeProvider clock, CancellationToken ct) =>
+        AccountRepository accounts, ActorRepositoryProvider actors, GroupSignIn groups, ServiceConfig service, SecretsConfig secrets, TimeProvider clock, CancellationToken ct) =>
         HandleAsync(context, "/oauth/token", dpop, async form =>
         {
             var grant = form["grant_type"].ToString();
@@ -68,6 +69,18 @@ public static class OAuthTokenEndpoints
                 var (session, refresh, request) = await store.RedeemAsync(form["code"].ToString(), client, clientKey, key, form["code_verifier"].ToString(),
                     form["redirect_uri"].ToString(), ct);
                 await RequireAccountAsync(session);
+                try
+                {
+                    if (session.MemberDid is not null && !await groups.MayActAsync(session.MemberDid, ct))
+                    {
+                        await store.EndAsync(session.Id, ct);
+                        throw InactiveMember();
+                    }
+                }
+                catch (XRPCError)
+                {
+                    // It can't be checked now. The code works only once, and the session is checked again on every use.
+                }
                 return Answer(session, refresh, request.Space);
             }
             else
@@ -98,11 +111,24 @@ public static class OAuthTokenEndpoints
             async Task RequireMemberAsync(Token session)
             {
                 await using var actor = actors.Open(session.Did);
-                if (await actor.Spaces.GetGroupMemberAsync(session.MemberDid!, ct) is not null)
-                    return;
-                await store.EndAsync(session.Id, ct);
-                throw new OAuthException("invalid_grant", "The person who approved this session is no longer a member of the group.");
+                if (await actor.Spaces.GetGroupMemberAsync(session.MemberDid!, ct) is null)
+                {
+                    await store.EndAsync(session.Id, ct);
+                    throw new OAuthException("invalid_grant", "The person who approved this session is no longer a member of the group.");
+                }
+                try
+                {
+                    if (!await groups.MayActAsync(session.MemberDid!, ct))
+                        throw InactiveMember();
+                }
+                catch (XRPCError e)
+                {
+                    // Not invalid_grant, which would make the app drop a session that is still good.
+                    throw new OAuthException("temporarily_unavailable", e.Message, StatusCodes.Status503ServiceUnavailable);
+                }
             }
+
+            static OAuthException InactiveMember() => new("invalid_grant", "The account of the person who approved this session isn't active.");
 
             async Task RequireAccountAsync(Token session)
             {

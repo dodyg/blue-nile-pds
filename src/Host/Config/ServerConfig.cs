@@ -470,6 +470,7 @@ public record ServerConfig
             services.AddHostedService<SpaceNotificationWorker>();
         services.AddScoped<SpaceKemEnrollment>();
         services.AddMemoryCache();
+        services.AddSingleton<LexiconCache>();
         services.AddScoped<ILexiconDocumentResolver, LexiconDocumentResolver>();
         services.AddScoped<SpacePermissionResolver>();
         services.AddSingleton<BlueNilePds.Core.CommonWeb.Spaces.SpaceCredentialVerifier>();

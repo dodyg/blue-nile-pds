@@ -102,7 +102,7 @@ public static class SpaceAuthorityEndpoints
             throw Error("InvalidCursor", "Invalid space cursor.");
 
         var auth = await SpaceMigrationEndpoints.RecoveryAccountAsync(context, verifier);
-        if (auth.IsOAuth && !auth.SpaceGrants.Any(scope => SpacePermission.Parse(scope)?.AllowsListing(auth.Did, spaceDid, spaceType) == true))
+        if (auth.IsOAuth && !auth.SpaceGrants.Any(scope => SpacePermission.Parse(scope)?.AllowsListing(auth.Did, spaceDid, spaceType, auth.Member is not null) == true))
             throw Error("NotAuthorized", "The OAuth grant does not allow the requested listing filters.");
 
         await using var actor = actors.Open(auth.Did);
@@ -111,10 +111,12 @@ public static class SpaceAuthorityEndpoints
         if (auth.Member is { } member)
         {
             // The cursor names a space, so it may only be one that they can see.
+            var grants = auth.SpaceGrants.Select(SpacePermission.Parse).OfType<SpacePermission>().ToArray();
             var visible = new List<SpaceListing>();
             while (true)
             {
-                visible.AddRange(spaces.Where(item => SpaceReference.TryParse(item.Space, out var space) && member.MayRead(space)));
+                visible.AddRange(spaces.Where(item => SpaceReference.TryParse(item.Space, out var space) && member.MayReadOwn(space) &&
+                    grants.Any(grant => grant.AllowsAction(auth.Did, space, SpaceAction.ReadSelf))));
                 if (visible.Count >= limit || next is null)
                     break;
                 spaces = await actor.SpaceAuthority.ListSpacesAsync(spaceDid, spaceType, next, limit, ct);

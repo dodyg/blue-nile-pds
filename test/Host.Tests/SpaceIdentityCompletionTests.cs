@@ -186,6 +186,36 @@ public class SpaceIdentityCompletionTests
             proof, account.Did, signingKey, collection + "/" + id)).Throws<BlueNilePds.Core.Repo.RepoException>();
     }
 
+    [Test]
+    public async Task ReadingPermissionSetsIsLimitedInNumberTimeAndMemory()
+    {
+        var environment = Factory.Services.GetRequiredService<BlueNilePds.Host.Configuration.ServerEnvironment>();
+        string Scope(int sets) => "atproto " + string.Join(' ', Enumerable.Range(0, sets).Select(index => $"include:com.example.set{(char)('a' + index)}"));
+        var resolver = new SpacePermissionResolver(new TestLexicons(), environment);
+        await Assert.That((await resolver.ResolveAsync(Scope(16), default)).Sets.Length).IsEqualTo(16);
+        await Assert.That(async () => await resolver.ResolveAsync(Scope(17), default)).Throws<JsonException>();
+
+        var started = DateTime.UtcNow;
+        await Assert.That(async () => await new SpacePermissionResolver(new SlowLexicons(), environment).ResolveAsync(Scope(16), default)).Throws<OperationCanceledException>();
+        await Assert.That(DateTime.UtcNow - started).IsLessThan(SpacePermissionResolver.TimeLimit + TimeSpan.FromSeconds(10));
+
+        using var cache = new LexiconCache();
+        var large = JsonSerializer.SerializeToElement(new string('x', 1024 * 1024));
+        for (var index = 0; index < 40; index++)
+            cache.Set("com.example.large" + index, large);
+        await Assert.That(Enumerable.Range(0, 40).Count(index => cache.TryGet("com.example.large" + index, out _))).IsLessThanOrEqualTo(16);
+    }
+
+    // Each one answers in time, and all of them together don't.
+    private sealed class SlowLexicons : ILexiconDocumentResolver
+    {
+        public async Task<JsonElement> ResolveAsync(string nsid, CancellationToken cancellationToken)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+            return await new TestLexicons().ResolveAsync(nsid, cancellationToken);
+        }
+    }
+
     private sealed class TestLexicons : ILexiconDocumentResolver
     {
         public string Action { get; set; } = "read_self";

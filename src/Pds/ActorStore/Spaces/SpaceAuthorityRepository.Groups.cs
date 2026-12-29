@@ -31,13 +31,16 @@ public sealed partial class SpaceAuthorityRepository
         await db.SaveChangesAsync(ct);
     }
 
-    /// <summary>Lists writers again whose takedown has lapsed, which no write announces.</summary>
+    /// <summary>Lists writers again whose takedown has lapsed, which no write announces. Runs every few seconds, so it only looks at those.</summary>
     public async Task RestoreWritersAsync(CancellationToken ct)
     {
         if (!await db.SpaceWriters.AnyAsync(writer => writer.Removed && writer.Digest != null, ct))
             return;
+        var lapsed = await repo.GetLapsedTakedownsAsync(ct);
+        if (lapsed.Count == 0)
+            return;
 
-        var returning = await ReviewWritersAsync(null, null, true, ct);
+        var returning = await ReviewWritersAsync(null, lapsed.Select(GroupRecords.MemberKey).ToHashSet(), true, ct);
         if (returning.Count > 0)
             await MutateAsync(ParseSpace(returning[0].Row.Space),
                 (_, token) => SyncWritersAsync(null, returning.Select(item => GroupRecords.MemberKey(item.Writer)).ToHashSet(), token), ct);
@@ -55,7 +58,7 @@ public sealed partial class SpaceAuthorityRepository
             rows = rows.Where(writer => writer.Removed);
         if (members is not null)
         {
-            var dids = members.Select(GroupRecords.MemberDid).ToArray();
+            var dids = members.SelectMany(GroupRecords.MemberDids).ToArray();
             rows = rows.Where(writer => EF.Parameter(dids).Contains(writer.Did));
         }
         var writers = await rows.Select(writer => new { writer.Space, writer.Did, writer.Removed }).ToListAsync(ct);
@@ -83,7 +86,7 @@ public sealed partial class SpaceAuthorityRepository
             };
             if (writer.Removed && write && !down)
                 changes.Add((row, writer.Did, true));
-            else if (!writer.Removed && (down || policy.Type == Group && !write))
+            else if (!writer.Removed && (down || !write))
                 changes.Add((row, writer.Did, false));
         }
         return changes;

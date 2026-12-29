@@ -6,10 +6,12 @@ using System.Text;
 using System.Text.Json;
 using BlueNilePds.Core.CommonWeb;
 using BlueNilePds.Host.Middleware;
+using BlueNilePds.Host.Services.OAuth;
 using BlueNilePds.Host.Tests.Infrastructure;
 using BlueNilePds.Pds.AccountManager;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace BlueNilePds.Host.Tests;
@@ -30,6 +32,26 @@ public class OAuthServerTests
         return Apps.Attach(new TestWebAppFactory(new Dictionary<string, string?> { ["Config:PDS_GROUPS_ENABLED"] = "true" }));
     });
 
+    [Test]
+    public async Task AnApprovalDoesNotOutliveThePasswordItWasGivenWith()
+    {
+        using var http = Http();
+        var account = await AccountHelper.CreateAccountAsync(http, handle: $"p{Guid.NewGuid().ToString("N")[..12]}.test");
+        using var scope = Factory.Value.Services.CreateScope();
+        var accounts = scope.ServiceProvider.GetRequiredService<AccountRepository>();
+        var store = scope.ServiceProvider.GetRequiredService<OAuthStore>();
+        var client = new OAuthClient("https://late.example/client.json", null, false, false, false, true, [], []);
+        var request = new OAuthRequest("https://late.example/", "atproto", "", "", "query", null, null, [], [], []);
+        async Task<string> PushAsync() => (await store.FindAsync(await store.PushAsync(client, null, "key", request, default), client.Id, default))!.Value.Id;
+
+        var old = (await accounts.LoginAsync(account.Did, account.Password!)).PasswordHash;
+        await Assert.That(await store.ApproveAsync(await PushAsync(), account.Did, null, request, old, default)).IsNotNull();
+        await Assert.That(await store.SetMemberAsync(await PushAsync(), account.Did, old, default)).IsNotNull();
+        await accounts.UpdatePasswordAsync(account.Did, "another-password-1");
+        await Assert.That(await store.ApproveAsync(await PushAsync(), account.Did, null, request, old, default)).IsNull();
+        await Assert.That(await store.SetMemberAsync(await PushAsync(), account.Did, old, default)).IsNull();
+    }
+
     private static HttpClient Http() => Factory.Value.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
     [Test]
@@ -48,6 +70,52 @@ public class OAuthServerTests
             var html = await page.Content.ReadAsStringAsync();
             await Assert.That(html).Contains(hint).And.DoesNotContain("Signing in as").And.DoesNotContain("@" + account.Handle);
         }
+    }
+
+    [Test]
+    public async Task AnotherAccountsEmailAddressGetsTheSameAnswerAsAnUnknownOne()
+    {
+        using var http = Http();
+        var (account, other) = (await AccountHelper.CreateAccountAsync(http), await AccountHelper.CreateAccountAsync(http));
+        using var app = new OAuthTestClient(http, App, Callback);
+        async Task<HttpResponseMessage> DecideAsync(string hint)
+        {
+            app.Verifier = OAuthTestClient.NewId();
+            var (_, body) = await app.PushAsync("atproto", hint: hint);
+            return await app.DecideAsync(body.GetProperty("request_uri").GetString()!, account.Handle, account.Password!);
+        }
+
+        foreach (var hint in new[] { other.Email!, "nobody-here@example.com" })
+        {
+            using var refused = await DecideAsync(hint);
+            await Assert.That(refused.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+            await Assert.That(await refused.Content.ReadAsStringAsync()).Contains("The app asked for another account.");
+        }
+        using var accepted = await DecideAsync(account.Email!.ToUpperInvariant());
+        await Assert.That(accepted.StatusCode).IsEqualTo(HttpStatusCode.SeeOther);
+    }
+
+    [Test]
+    public async Task ACodeWhoseSessionCannotBeStoredStaysUsable()
+    {
+        using var http = Http();
+        var account = await AccountHelper.CreateAccountAsync(http);
+        using var app = new OAuthTestClient(http, App, Callback);
+        var code = await app.CodeAsync(account, "atproto");
+        var trigger = "refuse_" + Guid.NewGuid().ToString("N");
+        using var scope = Factory.Value.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BlueNilePds.Pds.AccountManager.Db.AccountManagerDb>().Database;
+        await db.ExecuteSqlRawAsync($"CREATE TRIGGER {trigger} BEFORE INSERT ON token WHEN NEW.Did = '{account.Did}' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        var form = new Dictionary<string, string> { ["grant_type"] = "authorization_code", ["code"] = code, ["code_verifier"] = app.Verifier, ["redirect_uri"] = Callback, ["client_id"] = App };
+        await app.RenewAsync("ref-unknown"); // for the nonce
+        using (var request = new HttpRequestMessage(HttpMethod.Post, "/oauth/token") { Content = new FormUrlEncodedContent(form) })
+        {
+            request.Headers.Add("DPoP", app.Proof("POST", "/oauth/token"));
+            using var failed = await http.SendAsync(request);
+            await Assert.That(failed.StatusCode).IsEqualTo(HttpStatusCode.InternalServerError);
+        }
+        await db.ExecuteSqlRawAsync($"DROP TRIGGER {trigger}");
+        await Assert.That((await app.RedeemAsync(code)).Status).IsEqualTo(HttpStatusCode.OK);
     }
 
     [Test]

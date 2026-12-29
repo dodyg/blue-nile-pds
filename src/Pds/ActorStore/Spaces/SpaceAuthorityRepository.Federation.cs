@@ -65,7 +65,7 @@ public sealed partial class SpaceAuthorityRepository
                 return;
             }
 
-            if (writer.Digest is null || !writer.Removed && !authorized.TakenDown)
+            if (writer.Digest is null)
                 return;
             if (string.CompareOrdinal(repoRev, writer.RepoRev) > 0)
             {
@@ -74,6 +74,14 @@ public sealed partial class SpaceAuthorityRepository
             }
             await RemoveTrackedWriterAsync(row, writerDid, true, token);
         }, ct);
+
+    /// <summary>For a writer the managing app refused: when their takedown ends, they wait for a write that it accepts.</summary>
+    public async Task ForgetHeldWriterAsync(SpaceReference reference, string writerDid, CancellationToken ct)
+    {
+        var space = OwnedSpace(reference);
+        await db.SpaceWriters.Where(writer => writer.Space == space && writer.Did == writerDid && writer.Removed)
+            .ExecuteUpdateAsync(set => set.SetProperty(writer => writer.Digest, (byte[]?)null), ct);
+    }
 
     public async Task<List<SpaceWriter>> ListWritersAsync(SpaceReference reference, string? cursor, int limit, CancellationToken ct)
     {

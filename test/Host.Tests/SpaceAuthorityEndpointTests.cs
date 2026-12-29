@@ -24,7 +24,7 @@ public class SpaceAuthorityEndpointTests
 {
     private static readonly Secp256k1Keypair ExternalMemberKey = Secp256k1Keypair.Create(exportable: false);
     private static readonly ManagingAppHandler Manager = new() { MemberKey = ExternalMemberKey.Did()["did:key:".Length..] };
-    private static readonly SpaceAuthorityTestFactory Factory = new();
+    private static readonly SpaceAuthorityTestFactory Factory = new(Manager);
     private const string SpaceType = "com.example.forum";
     private static string HolderKey(ECDsa key) => P256Keys.FormatPublicKey(key.ExportParameters(false).Q);
 
@@ -247,14 +247,57 @@ public class SpaceAuthorityEndpointTests
 
     private static string SpaceQuery(string space) => "?space=" + Uri.EscapeDataString(space);
 
-    private sealed class SpaceAuthorityTestFactory : TestWebAppFactory
+    [Test]
+    public async Task AWriterTheManagingAppRefusedDoesNotComeBackWithTheirTakedown()
+    {
+        var manager = new ManagingAppHandler { Write = true };
+        using var factory = new SpaceAuthorityTestFactory(manager);
+        using var client = factory.CreateClient();
+        var owner = await GroupSpaceTests.CreateGroupAsync(client);
+        var (refused, kept) = (await CreateAccountAsync(client), await CreateAccountAsync(client));
+        var space = await CreateSpaceAsync(client, owner, new { @type = AuthorityPolicy.Managed, managingApp = "did:web:manager.example.com#service" });
+        async Task<bool> AdmitAsync(AccountInfo writer)
+        {
+            using var scope = factory.Services.CreateScope();
+            SpaceReference.TryParse(space, out var reference);
+            try
+            {
+                await scope.ServiceProvider.GetRequiredService<BlueNilePds.Host.Services.SpaceFederationService>()
+                    .AdmitAsync(reference!, writer.Did, BlueNilePds.Core.Common.TID.NextStr(), new byte[32], default);
+                return true;
+            }
+            catch (XRPCError e) when (e.Error == "NotAuthorized")
+            {
+                return false;
+            }
+        }
+
+        foreach (var (writer, rkey) in new[] { (refused, "3jzfcijpj2z2a"), (kept, "3jzfcijpj2z2b") })
+        {
+            await Assert.That(await AdmitAsync(writer)).IsTrue();
+            await GroupSpaceTests.PutAsync(client, owner, GroupRecords.Label, rkey, new { uri = writer.Did, val = "!takedown", cts = GroupSpaceTests.CreatedAt });
+            await Assert.That(await GroupSpaceTests.IsWriterAsync(owner, writer, space, factory)).IsFalse();
+        }
+        manager.Write = false;
+        await Assert.That(await AdmitAsync(refused)).IsFalse();
+        foreach (var rkey in new[] { "3jzfcijpj2z2a", "3jzfcijpj2z2b" })
+            await GroupSpaceTests.OkAsync(client, owner, "deleteRecord", new { space = GroupSpaceTests.Members(owner), repo = owner.Did, collection = GroupRecords.Label, rkey });
+        await Assert.That(await GroupSpaceTests.IsWriterAsync(owner, refused, space, factory)).IsFalse();
+        await Assert.That(await GroupSpaceTests.IsWriterAsync(owner, kept, space, factory)).IsTrue();
+
+        manager.Write = true;
+        await Assert.That(await AdmitAsync(refused)).IsTrue();
+        await Assert.That(await GroupSpaceTests.IsWriterAsync(owner, refused, space, factory)).IsTrue();
+    }
+
+    private sealed class SpaceAuthorityTestFactory(ManagingAppHandler manager) : TestWebAppFactory(new Dictionary<string, string?> { ["Config:PDS_GROUPS_ENABLED"] = "true" })
     {
         protected override IHost CreateHost(IHostBuilder builder)
         {
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<PublicMetadataClient>();
-                services.AddSingleton(_ => new PublicMetadataClient(new HttpClient(Manager, disposeHandler: false)));
+                services.AddSingleton(_ => new PublicMetadataClient(new HttpClient(manager, disposeHandler: false)));
             });
             return base.CreateHost(builder);
         }
@@ -263,6 +306,7 @@ public class SpaceAuthorityEndpointTests
     private sealed class ManagingAppHandler : HttpMessageHandler
     {
         public bool Read { get; set; } = true;
+        public bool Write { get; set; }
         public string? MemberKey { get; init; }
         public bool Unavailable { get; set; }
         public string? Space { get; private set; }
@@ -296,7 +340,7 @@ public class SpaceAuthorityEndpointTests
 
             Space = QueryHelpers.ParseQuery(uri.Query)["space"];
             ServiceToken = request.Headers.Authorization?.Parameter;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { read = Read, write = false }) });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { read = Read, write = Write }) });
         }
     }
 }

@@ -186,29 +186,35 @@ public class AuthVerifier
 
         if (checkTakenDown || checkDeactivated || checkSuspended)
         {
-            var found = await _accountRepository.GetAccountAsync(accessOutput.AccessCredentials.Did, new AvailabilityFlags(checkTakenDown, checkDeactivated));
-            if (found == null)
-            {
-                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountNotFound", "Account not found"));
-            }
-
-            if (checkTakenDown && found.SoftDeleted)
-            {
-                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountTakenDown", "Account has been taken down"));
-            }
-
-            if (checkDeactivated && found.DeactivatedAt != null)
-            {
-                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountDeactivated", "Account has been deactivated"));
-            }
-
-            if (checkSuspended && found.SuspendedAt != null)
-            {
-                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountSuspended", "Account has been suspended"));
-            }
+            await CheckAccountAsync(accessOutput.AccessCredentials.Did, checkTakenDown, checkDeactivated, checkSuspended);
         }
 
         return accessOutput;
+    }
+
+    /// <summary>Also for a write that waited its turn, during which the account may have been closed.</summary>
+    public async Task CheckAccountAsync(string did, bool checkTakenDown = true, bool checkDeactivated = true, bool checkSuspended = true)
+    {
+        var found = await _accountRepository.GetAccountAsync(did, new AvailabilityFlags(checkTakenDown, checkDeactivated));
+        if (found == null)
+        {
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountNotFound", "Account not found"));
+        }
+
+        if (checkTakenDown && found.SoftDeleted)
+        {
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountTakenDown", "Account has been taken down"));
+        }
+
+        if (checkDeactivated && found.DeactivatedAt != null)
+        {
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountDeactivated", "Account has been deactivated"));
+        }
+
+        if (checkSuspended && found.SuspendedAt != null)
+        {
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountSuspended", "Account has been suspended"));
+        }
     }
 
     private AccessOutput ValidateBearerAccessToken(HttpContext ctx, string[] scopes)
@@ -334,6 +340,12 @@ public class AuthVerifier
                     {
                         await _oauth.EndAsync(session.Id, ctx.RequestAborted);
                         throw new XRPCError(new InvalidTokenErrorDetail("The session has ended"));
+                    }
+
+                    // The session is kept, because their account may be active again later.
+                    if (!await ctx.RequestServices.GetRequiredService<GroupSignIn>().MayActAsync(session.MemberDid, ctx.RequestAborted))
+                    {
+                        throw new XRPCError(new InvalidTokenErrorDetail("The account of the person who approved this session isn't active"));
                     }
 
                     credentials = credentials with { Member = member };

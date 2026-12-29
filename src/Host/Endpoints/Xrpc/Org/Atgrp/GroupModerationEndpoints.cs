@@ -102,7 +102,9 @@ public static class GroupModerationEndpoints
         CheckStatus(status);
         var tags = context.Request.Query["tags"].OfType<string>().ToArray();
         CheckTags(tags);
-        await using var actor = actors.Open(context.GetAuthOutput().AccessCredentials.Did);
+        var auth = context.GetAuthOutput().AccessCredentials;
+        await using var actor = actors.Open(auth.Did);
+        await GroupMembershipEndpoints.CheckMemberAsync(auth, actor, ct);
         var rows = await actor.Spaces.ListModSubjectsAsync(status, tags, sort, cursor, limit, ct);
         string? next = null;
         if (rows.Count == limit)
@@ -120,7 +122,9 @@ public static class GroupModerationEndpoints
     {
         CheckLimit(limit);
         CheckCid(cid);
-        await using var actor = actors.Open(context.GetAuthOutput().AccessCredentials.Did);
+        var auth = context.GetAuthOutput().AccessCredentials;
+        await using var actor = actors.Open(auth.Did);
+        await GroupMembershipEndpoints.CheckMemberAsync(auth, actor, ct);
         if (actor.Spaces.ParseModSubject(subject) is not { } item)
             throw InvalidSubject();
         return History(await actor.Spaces.ListModEventsAsync(item.Uri, cid, null, sort == "oldest", cursor, limit, ct), limit, false);
@@ -135,6 +139,7 @@ public static class GroupModerationEndpoints
         CheckTags(input.RemoveTags);
         var auth = context.GetAuthOutput().AccessCredentials;
         await using var actor = actors.Open(auth.Did);
+        await GroupMembershipEndpoints.CheckMemberAsync(auth, actor, ct);
         if (actor.Spaces.ParseModSubject(input.Subject) is not { } subject)
             throw InvalidSubject();
         var row = await actor.Spaces.UpdateModSubjectAsync(subject, input.Cid, input.Status, input.Note, input.AddTags ?? [], input.RemoveTags ?? [], auth.Member?.Did ?? auth.Did,
