@@ -4,6 +4,8 @@ using System.Net.Http.Json;
 using BlueNilePds.Core.Crypto;
 using BlueNilePds.Core.Identity;
 using BlueNilePds.Host.Tests.Infrastructure;
+using BlueNilePds.Pds.AccountManager;
+using BlueNilePds.Pds.AccountManager.Db;
 using BlueNilePds.Pds.ActorStore.Spaces;
 using Microsoft.Extensions.DependencyInjection;
 using DidDoc = BlueNilePds.Core.CommonWeb.DidDoc;
@@ -44,15 +46,8 @@ public class SpaceIdentityEndpointTests
         sign.Headers.Authorization = new AuthenticationHeaderValue("Bearer", account.AccessJwt);
         sign.Content = JsonContent.Create(new
         {
-            operation = new
-            {
-                type = "plc_operation",
-                prev = "example",
-                rotationKeys = Array.Empty<string>(),
-                verificationMethods = new Dictionary<string, string>(),
-                alsoKnownAs = Array.Empty<string>(),
-                services = new Dictionary<string, object>()
-            }
+            token = await scope.ServiceProvider.GetRequiredService<AccountRepository>().CreateEmailTokenAsync(account.Did, EmailToken.EmailTokenPurpose.plc_operation),
+            verificationMethods = new Dictionary<string, string>()
         });
         using var refused = await client.SendAsync(sign);
         await Assert.That(refused.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);

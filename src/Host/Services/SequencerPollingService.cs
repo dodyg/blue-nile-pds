@@ -23,6 +23,22 @@ public class SequencerPollingService : BackgroundService, ISequencerEventSource
 
     public event EventHandler<ISeqEvt[]>? OnEvents;
 
+    // Before the host takes requests: a subscriber reads what is older from the database itself.
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var db = await _seqDbFactory.CreateDbContextAsync(cancellationToken);
+            LastSeen = await db.RepoSeqs.MaxAsync(x => (int?)x.Seq, cancellationToken) ?? 0;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _logger.LogError(e, "Could not read the last event; polling starts from the first one");
+        }
+
+        await base.StartAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("SequencerPollingService started");

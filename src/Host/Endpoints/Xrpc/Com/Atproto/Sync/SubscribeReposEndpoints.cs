@@ -65,7 +65,7 @@ public static class SubscribeReposEndpoints
                     byte[] buffer = [.. header, .. blob];
                     await webSocket.SendAsync(buffer, WebSocketMessageType.Binary, true, cancellationToken);
                     var startEvt = await sequencer.EarliestAfterTimeAsync(backfillTime);
-                    outboxCursor = startEvt?.Seq - 1;
+                    outboxCursor = startEvt?.Seq - 1 ?? curr;
                     logger.LogInformation("Adjusted outdated cursor to {OutboxCursor} (startEvt seq: {StartSeq})", outboxCursor, startEvt?.Seq);
                 }
                 else
@@ -76,7 +76,7 @@ public static class SubscribeReposEndpoints
             }
             else
             {
-                logger.LogInformation("No cursor provided, will backfill from seq 0");
+                logger.LogInformation("No cursor provided, starting with the next event");
             }
 
             await foreach (var evt in outbox.EventsAsync(outboxCursor, cancellationToken, webSocket))
@@ -120,6 +120,14 @@ public static class SubscribeReposEndpoints
                     byte[] buffer = [.. header, .. evtBlob];
                     await webSocket.SendAsync(buffer, WebSocketMessageType.Binary, true, cancellationToken);
                     logger.LogDebug("Sent tombstone event seq {Seq} for {Repo}", evt.Seq, tombstone.Evt.Did);
+                }
+                else if (evt.Type == TypedCommitType.Sync && evt is TypedSyncEvt sync)
+                {
+                    var header = CBORObject.NewMap().Add("t", "#sync").Add("op", FrameOperation).EncodeToBytes(cborOpts);
+                    var evtBlob = sync.Evt.ToCborObject().Add("seq", evt.Seq).Add("time", evt.Time.ToString("O")).EncodeToBytes(cborOpts);
+                    byte[] buffer = [.. header, .. evtBlob];
+                    await webSocket.SendAsync(buffer, WebSocketMessageType.Binary, true, cancellationToken);
+                    logger.LogDebug("Sent sync event seq {Seq} for {Repo}", evt.Seq, sync.Evt.Did);
                 }
                 totalSent++;
             }

@@ -1,11 +1,13 @@
 using BlueNilePds.Pds.AccountManager;
 using BlueNilePds.Pds.AccountManager.Db;
 using BlueNilePds.Pds.ActorStore;
+using BlueNilePds.Pds.Sequencer;
 using CarpaNet;
 using BlueNilePds.Host.Middleware;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json.Serialization;
 using BlueNilePds.Pds.Xrpc;
+using BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Server;
 
 namespace BlueNilePds.Host.Endpoints.Xrpc.Com.Atproto.Admin;
 
@@ -66,7 +68,9 @@ public static class SubjectStatusEndpoints
         AccountRepository accountRepository,
         ActorRepositoryProvider actorRepositoryProvider,
         AccountManagerDb accountManagerDb,
-        ILogger<Program> logger)
+        SequencerRepository sequencer,
+        ILogger<Program> logger,
+        CancellationToken cancellationToken)
     {
         var subject = NormalizeSubject(request);
 
@@ -74,17 +78,21 @@ public static class SubjectStatusEndpoints
         {
             case RepoSubjectInput repoSubject:
                 {
-                    await GetRequiredAccountAsync(repoSubject.Did, accountRepository);
+                    var before = await GetRequiredAccountAsync(repoSubject.Did, accountRepository);
 
                     if (request.Takedown != null)
                         await accountRepository.UpdateTakedownRefAsync(repoSubject.Did, request.Takedown.Applied ? request.Takedown.Ref ?? DefaultTakedownRef : null);
 
-                    if (request.Deactivated != null)
+                    if (request.Deactivated is { Applied: false })
                     {
-                        if (request.Deactivated.Applied)
+                        await ActivateAccountEndpoints.ActivateAsync(repoSubject.Did, before.Handle, accountRepository, actorRepositoryProvider, sequencer, cancellationToken);
+                    }
+                    else
+                    {
+                        if (request.Deactivated != null)
                             await accountRepository.DeactivateAccountAsync(repoSubject.Did, null);
-                        else
-                            await accountRepository.ActivateAccountAsync(repoSubject.Did);
+
+                        await sequencer.SequenceAccountEventAsync(repoSubject.Did, await accountRepository.GetAccountStatusAsync(repoSubject.Did));
                     }
 
                     var account = await GetRequiredAccountAsync(repoSubject.Did, accountRepository);

@@ -80,9 +80,16 @@ public class DiskBlobStore : IBlobStore
         var key = GenKey();
         var path = GetTempPath(key);
 
-        using var fileStream = File.Create(path);
-
-        await stream.CopyToAsync(fileStream, ct);
+        try
+        {
+            await using var fileStream = File.Create(path);
+            await stream.CopyToAsync(fileStream, ct);
+        }
+        catch
+        {
+            File.Delete(path);
+            throw;
+        }
         return key;
     }
 
@@ -180,6 +187,17 @@ public class DiskBlobStore : IBlobStore
         }
 
         return File.OpenRead(path);
+    }
+
+    public Task DeleteTempAsync(string key)
+    {
+        var path = GetTempPath(key);
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+        }
+
+        return Task.CompletedTask;
     }
 
     public async Task DeleteAsync(Cid cid)

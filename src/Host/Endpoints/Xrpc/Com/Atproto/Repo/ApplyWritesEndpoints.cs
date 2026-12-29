@@ -88,6 +88,8 @@ public static class ApplyWritesEndpoints
         await using var actorStore = actorRepositoryProvider.Open(did);
         var current = await actorStore.Record.GetRecordAsync(uri, null, true);
         var isUpdate = current != null;
+        if (!isUpdate && tx.SwapRecord != null)
+            throw new XRPCError(new InvalidRequestErrorDetail("InvalidSwap", "Bad swap"));
 
         IApplyWritesInputWrites write = isUpdate
             ? new ApplyWritesUpdate { Collection = tx.Collection, Rkey = tx.Rkey, Value = tx.Record }
@@ -154,7 +156,7 @@ public static class ApplyWritesEndpoints
         return Results.Ok(new CreateRecordOutput
         {
             Uri = write.Uri,
-            Cid = commit.Cid.ToString(),
+            Cid = write.Cid.ToString(),
             Commit = new DefsCommitMeta { Cid = commit.Cid.ToString(), Rev = commit.Rev },
             ValidationStatus = write.ValidationStatus.ToString()
         });
@@ -190,6 +192,8 @@ public static class ApplyWritesEndpoints
             throw new XRPCError(new InvalidRequestErrorDetail($"Could not find repo: {repo}"));
         if (account.DeactivatedAt != null)
             throw new XRPCError(new InvalidRequestErrorDetail("Account is deactivated."));
+        if (account.SuspendedAt != null)
+            throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountSuspended", "Account has been suspended"));
 
         var did = account.Did;
         if (did != auth.AccessCredentials.Did)
@@ -277,6 +281,8 @@ public static class ApplyWritesEndpoints
         if (!locked)
             acquired = await actorRepositoryProvider.LockRepoAsync(did, context.RequestAborted);
         using var repoLock = acquired;
+        // The account may have been closed while this write waited its turn.
+        await CheckAccountAsync(context, repo, accountRepository);
         await using var db = actorRepositoryProvider.Open(did);
         if (auth.Member is { } approver)
         {

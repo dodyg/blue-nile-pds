@@ -10,7 +10,7 @@ public static class RequestPlcOperationSignatureEndpoints
 {
     public static RouteGroupBuilder MapRequestPlcOperationSignatureEndpoints(this RouteGroupBuilder group)
     {
-        group.MapPost("com.atproto.identity.requestPlcOperationSignature", HandleAsync).WithMetadata(new AccessPrivilegedAttribute());
+        group.MapPost("com.atproto.identity.requestPlcOperationSignature", HandleAsync).WithMetadata(new AccessFullAttribute());
         return group;
     }
 

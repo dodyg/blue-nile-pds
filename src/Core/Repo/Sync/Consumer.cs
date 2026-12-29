@@ -217,7 +217,7 @@ public static class Consumer
         return CBORObject.DecodeFromBytes(content);
     }
 
-    private static (CarHeader header, List<CarBlock> blocks) ParseCar(byte[] carBytes)
+    public static (CarHeader header, List<CarBlock> blocks) ParseCar(byte[] carBytes)
     {
         // Minimal CAR parser for verification
         var offset = 0;

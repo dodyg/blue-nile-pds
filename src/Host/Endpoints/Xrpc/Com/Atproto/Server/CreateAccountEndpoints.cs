@@ -243,7 +243,7 @@ public static class CreateAccountEndpoints
                 throw new XRPCError(new InvalidRequestErrorDetail("Did is required"));
 
             var requesterDid = await GetRequesterDidAsync(context, authVerifier, serviceProof, did, serviceConfig.Did,
-                environment.PDS_SPACES_ENABLED && environment.PDS_ACCEPTING_REPO_IMPORTS && environment.PDS_ACCEPTING_SPACE_IMPORTS);
+                environment.PDS_ACCEPTING_REPO_IMPORTS);
             if (!string.Equals(requesterDid, did, StringComparison.Ordinal))
                 throw new XRPCError(new AuthRequiredErrorDetail($"Missing auth to create account with did: {did}"));
 
@@ -321,11 +321,7 @@ public static class CreateAccountEndpoints
         SecretsConfig secretsConfig,
         string? kemKey)
     {
-        string[] rotationKeys = [secretsConfig.PlcRotationKey.Did()];
-        if (identityConfig.RecoveryDidKey != null)
-            rotationKeys = [identityConfig.RecoveryDidKey, .. rotationKeys];
-        if (identityConfig.EntrywayPlcRotationKey != null)
-            rotationKeys = [identityConfig.EntrywayPlcRotationKey, .. rotationKeys];
+        var rotationKeys = identityConfig.RotationKeys(secretsConfig.PlcRotationKey.Did());
         if (createAccountInput.RecoveryKey != null)
             rotationKeys = [createAccountInput.RecoveryKey, .. rotationKeys];
 

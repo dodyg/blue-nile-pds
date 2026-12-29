@@ -1,6 +1,5 @@
 ﻿using BlueNilePds.Pds.ActorStore;
 using BlueNilePds.Pds.AccountManager;
-using Microsoft.EntityFrameworkCore;
 using BlueNilePds.Pds.ActorStore.Db;
 using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Middleware;
@@ -23,7 +22,8 @@ public static class BlobEndpoints
         ServerConfig serverConfig,
         ServerEnvironment environment,
         AccountRepository accounts,
-        ActorRepositoryProvider actorRepositoryProvider)
+        ActorRepositoryProvider actorRepositoryProvider,
+        ILogger<Program> logger)
     {
         var auth = context.GetAuthOutput();
         var did = auth.AccessCredentials.Did;
@@ -32,7 +32,7 @@ public static class BlobEndpoints
             throw new XRPCError(ResponseType.Forbidden, new ErrorDetail(account is null ? "AccountNotFound" :
                 account.SoftDeleted ? "AccountTakenDown" : "AccountSuspended", "The account is unavailable."));
         var staging = account.DeactivatedAt is not null;
-        if (staging && (!environment.PDS_SPACES_ENABLED || !environment.PDS_ACCEPTING_SPACE_IMPORTS || !environment.PDS_ACCEPTING_REPO_IMPORTS ||
+        if (staging && (!environment.PDS_ACCEPTING_REPO_IMPORTS ||
             (!auth.AccessCredentials.IsOAuth && auth.AccessCredentials.Scope != AuthVerifier.ScopeMap[AuthVerifier.AuthScope.Access])))
             throw Deactivated();
 
@@ -54,66 +54,77 @@ public static class BlobEndpoints
         await using var actorRepo = actorRepositoryProvider.Open(did);
 
         var key = await actorRepo.Repo.Blob.BlobStore.PutTempAsync(fileStream, cancellationToken);
-        var blobMetaData = await actorRepo.Repo.Blob.GenerateTempBlobMetadataAsync(key, userSuppliedContentType);
-
-        // The type stored may be the one found in the file, not the one the request named.
-        OAuthAccess.RequireBlob(auth.AccessCredentials, blobMetaData.MimeType);
-
-        if (blobMetaData.Size != userSuppliedContentLength)
-            throw new XRPCError(new InvalidRequestErrorDetail("Uploaded blob size does not match Content-Length header"));
-
-        if (blobMetaData.Size > serverConfig.Service.BlobUploadLimitInBytes)
-            throw new XRPCError(new InvalidRequestErrorDetail(
-                $"Blob size exceeds maximum upload size of {serverConfig.Service.BlobUploadLimitInBytes} bytes"));
-
-        var (blob, shouldMoveToPermanent) = await actorRepo.TransactRepoAsync<(Blob blob, bool shouldMoveToPermanent)>(async repo =>
+        Blob blob;
+        bool shouldMoveToPermanent;
+        var kept = false;
+        try
         {
-            var cid = blobMetaData.Cid.ToString();
-            if (staging && !await repo.Repo.Blob.Db.SpaceRecordBlobs.AnyAsync(link => link.BlobCid == cid, cancellationToken))
-                throw Deactivated();
-            var alreadyExisting = await actorRepo.Repo.Blob.GetBlobAsync(blobMetaData.Cid);
-            var isReferenced = await actorRepo.Repo.Blob.HasBlobReferencesAsync(blobMetaData.Cid);
+            var blobMetaData = await actorRepo.Repo.Blob.GenerateTempBlobMetadataAsync(key, userSuppliedContentType);
 
-            if (alreadyExisting is not null)
+            // The type stored may be the one found in the file, not the one the request named.
+            OAuthAccess.RequireBlob(auth.AccessCredentials, blobMetaData.MimeType);
+
+            if (blobMetaData.Size != userSuppliedContentLength)
+                throw new XRPCError(new InvalidRequestErrorDetail("Uploaded blob size does not match Content-Length header"));
+
+            if (blobMetaData.Size > serverConfig.Service.BlobUploadLimitInBytes)
+                throw new XRPCError(new InvalidRequestErrorDetail(
+                    $"Blob size exceeds maximum upload size of {serverConfig.Service.BlobUploadLimitInBytes} bytes"));
+
+            (blob, shouldMoveToPermanent, kept) = await actorRepo.TransactRepoAsync<(Blob Blob, bool Move, bool Kept)>(async repo =>
             {
-                if (!string.IsNullOrEmpty(alreadyExisting.TakedownRef))
-                    throw new XRPCError(new InvalidRequestErrorDetail("BlobTakedown", "Blob has been taken down and cannot be re-uploaded"));
+                var alreadyExisting = await actorRepo.Repo.Blob.GetBlobAsync(blobMetaData.Cid);
+                var isReferenced = await actorRepo.Repo.Blob.HasBlobReferencesAsync(blobMetaData.Cid);
+                // While an account moves here, only the files its imported records name.
+                if (staging && !isReferenced)
+                    throw Deactivated();
 
-                if (alreadyExisting.Status == BlobStatus.Permanent)
-                    return (alreadyExisting, false);
-                else if (alreadyExisting.Status == BlobStatus.Temporary)
+                if (alreadyExisting is not null)
                 {
-                    await actorRepo.Repo.Blob.UpdateBlobAsync(blobMetaData.Cid, b => { b.CreatedAt = DateTime.UtcNow; });
-                    return (alreadyExisting, false);
+                    if (!string.IsNullOrEmpty(alreadyExisting.TakedownRef))
+                        throw new XRPCError(new InvalidRequestErrorDetail("BlobTakedown", "Blob has been taken down and cannot be re-uploaded"));
+
+                    if (alreadyExisting.Status == BlobStatus.Permanent)
+                        return (alreadyExisting, false, false);
+                    else if (alreadyExisting.Status == BlobStatus.Temporary)
+                    {
+                        await actorRepo.Repo.Blob.UpdateBlobAsync(blobMetaData.Cid, b => { b.CreatedAt = DateTime.UtcNow; });
+                        return (alreadyExisting, false, false);
+                    }
+                    else
+                    {
+                        await actorRepo.Repo.Blob.UpdateBlobAsync(blobMetaData.Cid, b =>
+                        {
+                            b.Status = isReferenced ? BlobStatus.Permanent : BlobStatus.Temporary;
+                            b.TempKey = key;
+                            b.MimeType = blobMetaData.MimeType;
+                            b.Size = (int)blobMetaData.Size;
+                            b.CreatedAt = DateTime.UtcNow;
+                        });
+                        return (alreadyExisting, isReferenced, true);
+                    }
                 }
                 else
                 {
-                    await actorRepo.Repo.Blob.UpdateBlobAsync(blobMetaData.Cid, b =>
+                    var newBlob = new Blob
                     {
-                        b.Status = isReferenced ? BlobStatus.Permanent : BlobStatus.Temporary;
-                        b.TempKey = key;
-                        b.MimeType = blobMetaData.MimeType;
-                        b.Size = (int)blobMetaData.Size;
-                        b.CreatedAt = DateTime.UtcNow;
-                    });
-                    return (alreadyExisting, isReferenced);
+                        Cid = blobMetaData.Cid.ToString(),
+                        MimeType = blobMetaData.MimeType,
+                        Size = (int)blobMetaData.Size,
+                        TempKey = key,
+                        Status = isReferenced ? BlobStatus.Permanent : BlobStatus.Temporary,
+                        CreatedAt = DateTime.UtcNow
+                    };
+                    await actorRepo.Repo.Blob.SaveBlobRecordAsync(newBlob);
+                    return (newBlob, isReferenced, true);
                 }
-            }
-            else
-            {
-                var newBlob = new Blob
-                {
-                    Cid = blobMetaData.Cid.ToString(),
-                    MimeType = blobMetaData.MimeType,
-                    Size = (int)blobMetaData.Size,
-                    TempKey = key,
-                    Status = isReferenced ? BlobStatus.Permanent : BlobStatus.Temporary,
-                    CreatedAt = DateTime.UtcNow
-                };
-                await actorRepo.Repo.Blob.SaveBlobRecordAsync(newBlob);
-                return (newBlob, isReferenced);
-            }
-        });
+            });
+        }
+        finally
+        {
+            if (!kept)
+                await DeleteTempAsync();
+        }
 
         if (shouldMoveToPermanent)
             await actorRepo.Repo.Blob.BlobStore.MakePermanentAsync(key, Cid.FromString(blob.Cid));
@@ -127,6 +138,18 @@ public static class BlobEndpoints
                 Size = blob.Size,
             }
         });
+
+        async Task DeleteTempAsync()
+        {
+            try
+            {
+                await actorRepo.Repo.Blob.BlobStore.DeleteTempAsync(key);
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning(e, "Failed to delete an unused upload of {Did}", did);
+            }
+        }
     }
 
     private static XRPCError Deactivated() =>

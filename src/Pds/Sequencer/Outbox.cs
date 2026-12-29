@@ -43,6 +43,8 @@ public class Outbox
 
         if (backfillCursor != null)
         {
+            // The live events may lag behind the cursor, and what comes before it was not asked for.
+            LastSeen = backfillCursor.Value;
             var backfillCount = 0;
             await foreach (var evt in GetBackfillAsync(backfillCursor.Value, token))
             {
@@ -57,24 +59,6 @@ public class Outbox
                 yield return evt;
             }
             _logger.LogInformation("Backfill complete: yielded {Count} events, LastSeen={LastSeen}", backfillCount, LastSeen);
-        }
-        else
-        {
-            _logger.LogInformation("No cursor, backfilling from seq 0");
-            var backfillCount = 0;
-            await foreach (var evt in GetBackfillAsync(0, token))
-            {
-                if (token.IsCancellationRequested)
-                {
-                    _logger.LogInformation("Backfill cancelled after {Count} events", backfillCount);
-                    yield break;
-                }
-                backfillCount++;
-                LastSeen = evt.Seq;
-                _logger.LogDebug("Backfill yielded event seq {Seq} (total: {Count})", evt.Seq, backfillCount);
-                yield return evt;
-            }
-            _logger.LogInformation("Full backfill complete: yielded {Count} events, LastSeen={LastSeen}", backfillCount, LastSeen);
         }
 
         _logger.LogInformation("Subscribing to OnEvents, LastSeen={LastSeen}", LastSeen);
@@ -130,20 +114,17 @@ public class Outbox
 
     private async Task<List<ISeqEvt>> CollectCutoverAsync(int? backfillCursor)
     {
-        if (backfillCursor == null)
-        {
-            _logger.LogInformation("CollectCutover: no backfill cursor, setting caughtUp=true");
-            _caughtUp = true;
-            return [];
-        }
-
         var result = new List<ISeqEvt>();
 
-        var cursor = LastSeen > -1 ? LastSeen : backfillCursor.Value;
-        _logger.LogInformation("CollectCutover: querying events after LastSeen={LastSeen} (cursor={Cursor})", LastSeen, cursor);
-        var dbEvents = await _sequencer.GetRangeAsync(cursor, null, null, null);
-        _logger.LogInformation("CollectCutover: found {Count} events from DB, CutoverBuffer has {BufCount}", dbEvents.Length, CutoverBuffer.Count);
-        result.AddRange(dbEvents);
+        // Without a cursor the stream starts at what comes next.
+        if (backfillCursor != null)
+        {
+            var cursor = LastSeen > -1 ? LastSeen : backfillCursor.Value;
+            _logger.LogInformation("CollectCutover: querying events after LastSeen={LastSeen} (cursor={Cursor})", LastSeen, cursor);
+            var dbEvents = await _sequencer.GetRangeAsync(cursor, null, null, null);
+            _logger.LogInformation("CollectCutover: found {Count} events from DB, CutoverBuffer has {BufCount}", dbEvents.Length, CutoverBuffer.Count);
+            result.AddRange(dbEvents);
+        }
 
         lock (_cutoverLock)
         {

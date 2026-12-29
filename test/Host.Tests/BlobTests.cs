@@ -6,6 +6,7 @@ using System.Text;
 using BlueNilePds.Core.CID;
 using BlueNilePds.Core.CommonWeb.Spaces;
 using BlueNilePds.Core.Crypto;
+using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Services;
 using BlueNilePds.Pds.ActorStore.Spaces;
 using BlueNilePds.Pds.Sequencer.Db;
@@ -477,6 +478,72 @@ public class BlobTests
         {
             frame.Dispose();
             throw;
+        }
+    }
+
+    [Test]
+    public async Task AnUploadThatIsNotKeptLeavesNoFile()
+    {
+        using var factory = new TestWebAppFactory();
+        using var client = factory.CreateClient();
+        var account = await AccountHelper.CreateAccountAsync(client);
+        var folder = factory.Services.GetRequiredService<ServerEnvironment>().PDS_BLOBSTORE_DISK_TMP_LOCATION!;
+        int Files() => Directory.GetFiles(folder, "*", SearchOption.AllDirectories).Length;
+
+        var (_, cid) = await UploadBlobAsync(account, client);
+        await Assert.That(Files()).IsEqualTo(1);
+        await UploadBlobAsync(account, client);
+        await Assert.That(Files()).IsEqualTo(1).Because("the same file again needs no second copy");
+
+        using (var mismatched = await UploadAsync("<html></html>"u8.ToArray(), "image/svg+xml"))
+            await Assert.That(mismatched.IsSuccessStatusCode).IsFalse();
+        await Assert.That(Files()).IsEqualTo(1);
+
+        await using (var actor = factory.Services.GetRequiredService<ActorRepositoryProvider>().Open(account.Did))
+            await actor.Repo.Blob.UpdateBlobAsync(Cid.FromString(cid), blob => blob.TakedownRef = "test");
+        using (var takenDown = await UploadAsync(CreateTestPng(), "image/png"))
+            await Assert.That(await takenDown.Content.ReadAsStringAsync()).Contains("BlobTakedown");
+        await Assert.That(Files()).IsEqualTo(1);
+
+        using (var deactivate = new HttpRequestMessage(HttpMethod.Post, "/xrpc/com.atproto.server.deactivateAccount") { Content = JsonContent.Create(new { }) })
+        {
+            deactivate.Headers.Authorization = new("Bearer", account.AccessJwt);
+            (await client.SendAsync(deactivate)).EnsureSuccessStatusCode();
+        }
+        using (var closed = await UploadAsync("a file no record names"u8.ToArray(), "text/plain"))
+            await Assert.That(await closed.Content.ReadAsStringAsync()).Contains("AccountDeactivated");
+        await Assert.That(Files()).IsEqualTo(1);
+
+        async Task<HttpResponseMessage> UploadAsync(byte[] bytes, string type)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/xrpc/com.atproto.repo.uploadBlob") { Content = new ByteArrayContent(bytes) { Headers = { ContentType = new(type) } } };
+            request.Headers.Authorization = new("Bearer", account.AccessJwt);
+            return await client.SendAsync(request);
+        }
+    }
+
+    [Test]
+    public async Task AnUploadThatBreaksOffLeavesNoFile()
+    {
+        var folder = Directory.CreateTempSubdirectory("bluenile-blob-").FullName;
+        try
+        {
+            var store = new BlueNilePds.Pds.BlobStore.DiskBlobStore("did:plc:test", folder, folder);
+            await Assert.That(async () => await store.PutTempAsync(new BrokenStream())).Throws<IOException>();
+            await Assert.That(Directory.GetFiles(folder, "*", SearchOption.AllDirectories)).IsEmpty();
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    private sealed class BrokenStream() : MemoryStream(new byte[10])
+    {
+        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        {
+            await base.CopyToAsync(destination, bufferSize, cancellationToken);
+            throw new IOException("The connection was lost.");
         }
     }
 }

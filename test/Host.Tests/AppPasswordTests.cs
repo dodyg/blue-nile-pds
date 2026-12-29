@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using BlueNilePds.Host.Tests.Infrastructure;
+using BlueNilePds.Pds.AccountManager;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace BlueNilePds.Host.Tests;
 
@@ -113,6 +115,125 @@ public class AppPasswordTests
                 await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
             }
         }
+    }
+
+    private async Task<(int Status, JsonElement Body)> CallAsync(string method, string? jwt, object? body = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "/xrpc/com.atproto.server." + method);
+        if (body is not null)
+            request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        if (jwt is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+        var response = await Client.SendAsync(request);
+        var text = await response.Content.ReadAsStringAsync();
+        if (text.Length == 0)
+            text = "{}";
+        return ((int)response.StatusCode, JsonDocument.Parse(text).RootElement);
+    }
+
+    private async Task<string> SignInAsync(AccountInfo account, string name, bool privileged = false)
+    {
+        var made = await CallAsync("createAppPassword", account.AccessJwt, new { name, privileged });
+        var session = await CallAsync("createSession", null, new { identifier = account.Did, password = made.Body.GetProperty("password").GetString() });
+        return session.Body.GetProperty("refreshJwt").GetString()!;
+    }
+
+    [Test]
+    [Arguments(false, "com.atproto.appPass")]
+    [Arguments(true, "com.atproto.appPassPrivileged")]
+    public async Task RefreshingKeepsAnAppPasswordsLimits(bool privileged, string scope)
+    {
+        var account = await CreateAccountAsync();
+        var refresh = await SignInAsync(account, "phone", privileged);
+        for (var round = 0; round < 2; round++)
+        {
+            var (status, body) = await CallAsync("refreshSession", refresh);
+            await Assert.That(status).IsEqualTo(200);
+            var access = body.GetProperty("accessJwt").GetString()!;
+            await Assert.That(new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(access).Claims.Single(claim => claim.Type == "scope").Value).IsEqualTo(scope);
+            if (!privileged)
+                await Assert.That((await CallAsync("createAppPassword", access, new { name = "more" })).Status).IsNotEqualTo(200);
+            refresh = body.GetProperty("refreshJwt").GetString()!;
+        }
+    }
+
+    [Test]
+    public async Task RevokingAnAppPasswordEndsItsSessionsOnly()
+    {
+        var account = await CreateAccountAsync();
+        var (phone, laptop) = (await SignInAsync(account, "phone"), await SignInAsync(account, "laptop"));
+        await Assert.That((await CallAsync("revokeAppPassword", account.AccessJwt, new { name = "phone" })).Status).IsEqualTo(200);
+        await Assert.That((await CallAsync("refreshSession", phone)).Status).IsEqualTo(401);
+        await Assert.That((await CallAsync("refreshSession", laptop)).Status).IsEqualTo(200);
+        await Assert.That((await CallAsync("refreshSession", account.RefreshJwt)).Status).IsEqualTo(200);
+    }
+
+    [Test]
+    [Arguments("com.atproto.server.updateEmail")]
+    [Arguments("com.atproto.server.requestEmailUpdate")]
+    [Arguments("com.atproto.server.createAppPassword")]
+    [Arguments("com.atproto.server.revokeAppPassword")]
+    [Arguments("com.atproto.identity.requestPlcOperationSignature")]
+    [Arguments("com.atproto.identity.signPlcOperation")]
+    [Arguments("com.atproto.identity.submitPlcOperation")]
+    [Arguments("com.atproto.identity.getRecommendedDidCredentials")]
+    [Arguments("com.atproto.repo.importRepo")]
+    public async Task AnAppPasswordDoesNotReachTheAccountItself(string method)
+    {
+        var account = await CreateAccountAsync();
+        var session = await CallAsync("refreshSession", await SignInAsync(account, "phone", true));
+        async Task<string> AskAsync(string jwt)
+        {
+            var verb = HttpMethod.Post;
+            if (method.EndsWith("Credentials", StringComparison.Ordinal))
+                verb = HttpMethod.Get;
+            using var request = new HttpRequestMessage(verb, "/xrpc/" + method);
+            if (verb == HttpMethod.Post)
+                request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", jwt);
+            using var response = await Client.SendAsync(request);
+            return await response.Content.ReadAsStringAsync();
+        }
+
+        await Assert.That(await AskAsync(session.Body.GetProperty("accessJwt").GetString()!)).Contains("Bad token scope");
+        await Assert.That(await AskAsync(account.AccessJwt)).DoesNotContain("Bad token scope");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ASignInStoresNoSessionOncePasswordsHaveChanged(bool withAppPassword)
+    {
+        var account = await CreateAccountAsync();
+        var password = account.Password!;
+        if (withAppPassword)
+            password = (await CallAsync("createAppPassword", account.AccessJwt, new { name = "phone" })).Body.GetProperty("password").GetString()!;
+        using var scope = Factory.Services.CreateScope();
+        var accounts = scope.ServiceProvider.GetRequiredService<AccountRepository>();
+        var login = await accounts.LoginAsync(account.Did, password);
+        var session = await accounts.CreateSessionAsync(account.Did, login.AppPasswordName, login.AppPasswordScope, login.PasswordHash);
+        await Assert.That((await CallAsync("refreshSession", session.RefreshJwt)).Status).IsEqualTo(200);
+
+        using (var other = Factory.Services.CreateScope())
+        {
+            if (withAppPassword)
+                await Assert.That((await CallAsync("revokeAppPassword", account.AccessJwt, new { name = "phone" })).Status).IsEqualTo(200);
+            else
+                await other.ServiceProvider.GetRequiredService<AccountRepository>().UpdatePasswordAsync(account.Did, "another-password-1");
+        }
+        await Assert.That(async () => await accounts.CreateSessionAsync(account.Did, login.AppPasswordName, login.AppPasswordScope, login.PasswordHash))
+            .Throws<BlueNilePds.Pds.Xrpc.XRPCError>();
+        await Assert.That((await CallAsync("refreshSession", session.RefreshJwt)).Status).IsEqualTo(401);
+    }
+
+    [Test]
+    public async Task ASessionOfAnUnknownAppPasswordHasToSignInAgain()
+    {
+        // Earlier versions stored this name for every app password.
+        var account = await CreateAccountAsync();
+        using var scope = Factory.Services.CreateScope();
+        var session = await scope.ServiceProvider.GetRequiredService<AccountRepository>().CreateSessionAsync(account.Did, "app-password", AuthScopes.AppPass);
+        await Assert.That((await CallAsync("refreshSession", session.RefreshJwt)).Status).IsEqualTo(401);
     }
 
     [Test]

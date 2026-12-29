@@ -1,6 +1,8 @@
-﻿using System.Text;
+﻿using System.Buffers.Text;
+using System.Text;
 using System.Text.Json;
 using BlueNilePds.Core.Common;
+using BlueNilePds.Core.Crypto;
 using PeterO.Cbor;
 
 namespace BlueNilePds.Core.Did;
@@ -18,19 +20,12 @@ public class PlcClient
         _config = config;
     }
 
-    public async Task<string?> GetLastOperationCidAsync(string did)
+    /// <summary>Changes a DID's handle and keeps the rest of its last operation. While the account is hosted here its keys are the ones given.</summary>
+    public async Task UpdateHandleAsync(string did, string handle, string pds, string signingKey, string? kemKey, IKeyPair rotationKey, string? pendingKemKey = null)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, $"{_config.Host}/{did}/log");
-        var resp = await _client.SendAsync(req);
-        resp.EnsureSuccessStatusCode();
-        var json = await resp.Content.ReadAsStringAsync();
-        using var doc = JsonDocument.Parse(json);
-        var arr = doc.RootElement.EnumerateArray().ToArray();
-        if (arr.Length == 0) return null;
-        var lastOpRaw = arr[^1].GetRawText();
-        var cbor = CBORObject.FromJSONString(lastOpRaw);
-        var block = CborBlock.Encode(cbor);
-        return block.Cid.ToString();
+        var (last, cid) = await GetCurrentOperationAsync(did) ?? throw new Exception($"{did} has no operation that can be updated.");
+        var op = Operations.FormatHandleUpdate(last, cid, handle, pds, signingKey, kemKey, pendingKemKey);
+        await SendOperationAsync(did, new SignedOp<AtProtoOp> { Op = op, Sig = Base64Url.EncodeToString(rotationKey.Sign(CanonicalDagCbor.Encode(op.ToCborObject()))) });
     }
 
     public async Task<(AtProtoOp Operation, string Cid)?> GetCurrentOperationAsync(string did,

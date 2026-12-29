@@ -260,13 +260,13 @@ Global SQLite database (`account.sqlite`) shared across all accounts.
 Event store for the firehose. Global SQLite (`sequencer.sqlite`).
 
 **Key classes:**
-- `SequencerRepository` — `SequenceCommitAsync`, `SequenceHandleUpdateAsync`, `SequenceIdentityEventAsync`, `SequenceAccountEventAsync`, `SequenceTombstoneEventAsync`, `SequenceEventAsync`, `GetRangeAsync`, `CurrentAsync`, `NextAsync`, `EarliestAfterTimeAsync`, `DeleteAllForUserAsync`. Background polling with `OnEvents` event and `OnClose` event. Constructor takes `ChannelWriter<Func<IServiceProvider, Task>>` for background job integration.
-- `Outbox` — bounded `Channel<ISeqEvt>` fan-out to WebSocket consumers. Supports backfill + live cutover.
+- `SequencerRepository` — `SequenceCommitAsync`, `SequenceHandleUpdateAsync`, `SequenceIdentityEventAsync`, `SequenceAccountEventAsync`, `SequenceTombstoneEventAsync`, `SequenceSyncEventAsync`, `SequenceEventAsync`, `GetRangeAsync`, `CurrentAsync`, `NextAsync`, `EarliestAfterTimeAsync`, `DeleteAllForUserAsync`. Background polling with `OnEvents` event and `OnClose` event. Constructor takes `ChannelWriter<Func<IServiceProvider, Task>>` for background job integration.
+- `Outbox` — bounded `Channel<ISeqEvt>` fan-out to WebSocket consumers. Supports backfill from a cursor + live cutover; without a cursor it starts with the next event (`cursor=0` asks for everything still within the backfill window).
 - `Crawlers` — rate-limited notification to relay/BGS hosts (POST `requestCrawl`, 20-min notify threshold)
 
-**Event types:** `CommitEvt`, `HandleEvt`, `IdentityEvt`, `AccountEvt`, `TombstoneEvt` (all `ICborEncodable<T>`, stored as CBOR `byte[]`). Typed wrappers `TypedCommitEvt`, `TypedHandleEvt`, `TypedIdentityEvt`, `TypedAccountEvt`, `TypedTombstoneEvt` implement `ISeqEvt` (adds `Type`, `Seq`, `Time`). `CommitEvtOp` holds per-operation action/path/cid. `CommitEvtAction` enum: `Create`, `Update`, `Delete`.
+**Event types:** `CommitEvt`, `HandleEvt`, `IdentityEvt`, `AccountEvt`, `TombstoneEvt`, `SyncEvt` (all `ICborEncodable<T>`, stored as CBOR `byte[]`). Typed wrappers `TypedCommitEvt`, `TypedHandleEvt`, `TypedIdentityEvt`, `TypedAccountEvt`, `TypedTombstoneEvt`, `TypedSyncEvt` implement `ISeqEvt` (adds `Type`, `Seq`, `Time`). `CommitEvtOp` holds per-operation action/path/cid. `CommitEvtAction` enum: `Create`, `Update`, `Delete`.
 
-**Enums:** `RepoSeqEventType` (`Append`, `Rebase`, `Handle`, `Migrate`, `Identity`, `Account`, `Tombstone`), `TypedCommitType` (`Commit`, `Handle`, `Identity`, `Account`, `Tombstone`)
+**Enums:** `RepoSeqEventType` (`Append`, `Rebase`, `Handle`, `Migrate`, `Identity`, `Account`, `Tombstone`, `Sync`), `TypedCommitType` (`Commit`, `Handle`, `Identity`, `Account`, `Tombstone`, `Sync`)
 
 **DB table:** `RepoSeqs` (Seq auto-inc PK, Did, EventType, Event bytes, Invalidated, SequencedAt)
 
@@ -327,7 +327,7 @@ Event store for the firehose. Global SQLite (`sequencer.sqlite`).
 
 - `AuthMiddleware` — inspects endpoint metadata attributes (`[AdminToken]`, `[AccessStandard]`, `[AccessFull]`, `[AccessPrivileged]`, `[Refresh]`) and invokes `AuthVerifier`
 - `AuthVerifier` — Bearer/DPoP JWT validation, basic auth for admin, refresh token verification, scope checking, takedown/deactivation checks
-- `RateLimitMiddleware` — three sliding-window policies: `per-ip-global` (500/min), `auth-sensitive` (30/min), `repo-write` (100/min); only active when `PDS_RATE_LIMITS_ENABLED=true`
+- `RateLimitMiddleware` — sliding-window policies: `per-ip-global` (500/min), `auth-sensitive` (30/min), `repo-write` (100/min), `repo-import` (10/min, and 2 at once per address, 4 in all); only active when `PDS_RATE_LIMITS_ENABLED=true`. `PasswordAttempts` in the same file limits wrong passwords per account and address, except for requests with `X-Forwarded-For`. IPv6 clients count by /64
 - `NotFoundMiddleware` — logs warnings for 404 responses (filename has typo: `NotFoundMiddlware.cs`)
 
 ---
@@ -429,7 +429,7 @@ dotnet test test/Host.Tests/Host.Tests.csproj
 | `src/Host/Config/ServerEnvironment.cs` | All env variable bindings (71 properties) |
 | `src/Host/Middleware/AuthMiddleware.cs` | Auth attribute definitions |
 | `src/Host/Middleware/AuthVerifier.cs` | JWT validation, DPoP, token verification |
-| `src/Host/Middleware/RateLimitMiddleware.cs` | Rate limiting policies (per-ip, auth-sensitive, repo-write) |
+| `src/Host/Middleware/RateLimitMiddleware.cs` | Rate limiting policies (per-ip, auth-sensitive, repo-write, repo-import) |
 | `src/Host/Services/BackgroundJobQueue.cs` | Background job queue + worker + `IBackgroundJobQueue` interface |
 | `src/Host/Services/WriteSnapshotCache.cs` | Read-after-write consistency |
 | `src/Host/Services/OAuth/OAuthSessionStore.cs` | OAuth PKCE flow state |

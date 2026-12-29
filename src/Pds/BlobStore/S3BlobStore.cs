@@ -232,6 +232,11 @@ public class S3BlobStore : IBlobStore
         return response.ResponseStream;
     }
 
+    public async Task DeleteTempAsync(string key)
+    {
+        await DeleteKeyAsync(GetTempPath(key));
+    }
+
     public async Task DeleteAsync(Cid cid)
     {
         await DeleteKeyAsync(GetStoredPath(cid));

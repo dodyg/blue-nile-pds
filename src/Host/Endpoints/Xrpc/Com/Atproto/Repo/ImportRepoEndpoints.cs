@@ -1,15 +1,21 @@
-using System.Security.Cryptography;
+using BlueNilePds.Core.CID;
+using BlueNilePds.Core.Common;
+using BlueNilePds.Core.CommonWeb.Spaces;
+using BlueNilePds.Core.Repo.Sync;
+using BlueNilePds.Pds.AccountManager;
+using BlueNilePds.Pds.AccountManager.Db;
 using BlueNilePds.Pds.ActorStore;
 using BlueNilePds.Pds.ActorStore.Db;
+using BlueNilePds.Pds.ActorStore.Repo;
 using BlueNilePds.Pds.ActorStore.Spaces;
+using BlueNilePds.Host.Services;
+using CarpaNet;
 using BlueNilePds.Host.Configuration;
 using BlueNilePds.Host.Middleware;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
-using Multiformats.Codec;
-using Multiformats.Hash;
 using PeterO.Cbor;
 using BlueNilePds.Core.Repo;
-using BlueNilePds.Core.Repo.Car;
 using BlueNilePds.Core.Repo.MST;
 using BlueNilePds.Host;
 using BlueNilePds.Pds.Xrpc;
@@ -22,14 +28,16 @@ public static class ImportRepoEndpoints
     public static RouteGroupBuilder MapImportRepoEndpoints(this RouteGroupBuilder group)
     {
         group.MapPost("com.atproto.repo.importRepo", HandleAsync)
-            .RequireRateLimiting("repo-import")
-            .WithMetadata(new AccessStandardAttribute());
+            .RequireRateLimiting(RateLimitExtensions.RepoImport)
+            .WithMetadata(new AccessFullAttribute());
         return group;
     }
 
     private static async Task<IResult> HandleAsync(
         HttpContext context,
         ActorRepositoryProvider actorRepositoryProvider,
+        AccountRepository accountRepository,
+        WriteSnapshotCache writeSnapshotCache,
         ServerEnvironment env,
         ILogger<Program> logger)
     {
@@ -43,8 +51,8 @@ public static class ImportRepoEndpoints
             throw new XRPCError(new InvalidRequestErrorDetail("Repo import exceeds maximum size"));
         }
 
-        var did = context.Request.Headers["x-atproto-did"].FirstOrDefault()
-                  ?? throw new XRPCError(new InvalidRequestErrorDetail("Missing x-atproto-did header"));
+        // The standard request has no such header. It names the caller's own repo.
+        var did = context.Request.Headers["x-atproto-did"].FirstOrDefault() ?? context.GetAuthOutput().AccessCredentials.Did;
 
         if (!did.StartsWith("did:"))
             throw new XRPCError(new InvalidRequestErrorDetail("Invalid DID format"));
@@ -55,40 +63,14 @@ public static class ImportRepoEndpoints
         if (!actorRepositoryProvider.Exists(did))
             throw new XRPCError(new InvalidRequestErrorDetail("Repo not found for DID"));
 
-        using var ms = new MemoryStream();
-        await context.Request.Body.CopyToAsync(ms);
-        var carBytes = ms.ToArray();
+        await CheckAccountAsync(did, accountRepository);
 
-        if (carBytes.Length == 0)
-            throw new XRPCError(new InvalidRequestErrorDetail("Empty CAR file"));
-
-        if (carBytes.Length > env.PDS_MAX_REPO_IMPORT_SIZE)
-        {
-            throw new XRPCError(new InvalidRequestErrorDetail("Repo import exceeds maximum size"));
-        }
-
-        var (header, blocks) = ParseCarFile(carBytes);
-
-        // 1. Validate roots: exactly 1 root
+        // 1. Read the CAR, and check that each block matches its CID and that the root commit is there
+        var (header, blockMap) = await ReadCarAsync(context, env.PDS_MAX_REPO_IMPORT_SIZE);
         if (header.Roots.Count != 1)
             throw new XRPCError(new InvalidRequestErrorDetail($"CAR file must have exactly 1 root, got {header.Roots.Count}"));
 
         var rootCid = header.Roots[0];
-
-        // 2. Verify each block's CID matches its content
-        var blockMap = new BlockMap();
-        foreach (var block in blocks)
-        {
-            var hash = Multihash.Encode(SHA256.HashData(block.Bytes), HashType.SHA2_256);
-            var expectedCid = Cid.NewV1((ulong)MulticodecCode.MerkleDAGCBOR, hash);
-            if (!expectedCid.Equals(block.Cid))
-            {
-                throw new XRPCError(new InvalidRequestErrorDetail($"Block CID mismatch: expected {expectedCid}, got {block.Cid}"));
-            }
-            blockMap.Set(block.Cid, block.Bytes);
-        }
-
-        // 3. Verify root commit CID is present
         if (!blockMap.Has(rootCid))
             throw new XRPCError(new InvalidRequestErrorDetail("Root commit block not found in CAR"));
 
@@ -105,12 +87,20 @@ public static class ImportRepoEndpoints
             throw new XRPCError(new InvalidRequestErrorDetail("Invalid commit block"));
         }
 
-        // 4. Load MST and verify structural validity
+        if (commit.Did != did)
+            throw new XRPCError(new InvalidRequestErrorDetail("The CAR holds another account's repo"));
+
+        if (!IsPastRevision(commit.Rev))
+            throw new XRPCError(new InvalidRequestErrorDetail("The commit's rev must be a TID that isn't in the future"));
+
+        // 2. Load MST and verify structural validity
+        var reachable = new HashSet<string>(StringComparer.Ordinal) { rootCid.ToString() };
+        var leaves = new List<Leaf>();
         var memStorage = new MemoryBlockStore(blockMap);
         var mst = MST.Load(memStorage, commit.Data);
         try
         {
-            var allNodes = await mst.AllNodesAsync();
+            var allNodes = await mst.AllNodesAsync(blockMap.Size, context.RequestAborted);
             // Verify all referenced CIDs are present
             foreach (var node in allNodes)
             {
@@ -120,14 +110,20 @@ public static class ImportRepoEndpoints
                     {
                         throw new XRPCError(new InvalidRequestErrorDetail($"Missing MST block: {tree.Pointer}"));
                     }
+                    reachable.Add(tree.Pointer.ToString());
                 }
                 else if (node is Leaf leaf)
                 {
-                    SpaceWriterRepository.AssertUserCollection(leaf.Key.Split('/', 2)[0]);
+                    var path = leaf.Key.Split('/');
+                    if (path.Length != 2 || !SpaceReference.IsNsid(path[0]) || !SpaceReference.IsKey(path[1]))
+                        throw new XRPCError(new InvalidRequestErrorDetail($"Invalid record path: {leaf.Key}"));
+                    SpaceWriterRepository.AssertUserCollection(path[0]);
                     if (!blockMap.Has(leaf.Value))
                     {
                         throw new XRPCError(new InvalidRequestErrorDetail($"Missing leaf block: {leaf.Value}"));
                     }
+                    reachable.Add(leaf.Value.ToString());
+                    leaves.Add(leaf);
                 }
             }
         }
@@ -135,152 +131,141 @@ public static class ImportRepoEndpoints
         {
             throw new XRPCError(new InvalidRequestErrorDetail($"Missing block in MST: {ex.Cid}"));
         }
-        catch (RepoException ex)
+        catch (Exception ex) when (ex is not (XRPCError or OperationCanceledException))
         {
             throw new XRPCError(new InvalidRequestErrorDetail($"Invalid repo structure: {ex.Message}"));
         }
 
-        // 5. Forward-only delta check
-        using var repoLock = await actorRepositoryProvider.LockRepoAsync(did);
+        // 3. Put the imported repo in place of the current one
+        using var repoLock = await actorRepositoryProvider.LockRepoAsync(did, context.RequestAborted);
+        // The account may have changed while this waited its turn.
+        await CheckAccountAsync(did, accountRepository);
         await using var actorStore = actorRepositoryProvider.Open(did);
-        var currentRoot = await actorStore.TransactDbAsync(async db =>
-        {
-            var root = await db.RepoRoots.FirstOrDefaultAsync();
-            return root?.Cid;
-        });
-
-        if (currentRoot != null)
-        {
-            var currentCid = Cid.FromString(currentRoot);
-            if (commit.Prev == null || !commit.Prev.Value.Equals(currentCid))
-            {
-                throw new XRPCError(new InvalidRequestErrorDetail("Import is not a valid forward-only delta from current repo"));
-            }
-        }
-
-        // Store blocks
         await actorStore.TransactRepoAsync(async repo =>
         {
-            foreach (var block in blocks)
-            {
-                var existing = await actorStore.TransactDbAsync<bool>(async db =>
-                    await db.RepoBlocks.AnyAsync(x => x.Cid == block.Cid.ToString()));
-
-                if (!existing)
-                {
-                    await actorStore.TransactDbAsync<int>(async db =>
-                    {
-                        db.RepoBlocks.Add(new RepoBlock
-                        {
-                            Cid = block.Cid.ToString(),
-                            RepoRev = commit.Rev,
-                            Size = block.Bytes.Length,
-                            Content = block.Bytes
-                        });
-                        await db.SaveChangesAsync();
-                        return 0;
-                    });
-                }
-            }
-
-            // Update root to imported commit
+            await ReplaceAsync(repo, did, commit.Rev, blockMap, reachable, leaves);
             await repo.Repo.Storage.UpdateRootAsync(rootCid, commit.Rev);
             return true;
         });
+        await accountRepository.UpdateRepoRootAsync(did, rootCid, commit.Rev);
+        writeSnapshotCache.InvalidateForDid(did);
 
-        logger.LogInformation("Imported repo {Did} with root {RootCid}, {BlockCount} blocks", did, rootCid, blocks.Count);
+        logger.LogInformation("Imported repo {Did} with root {RootCid}, {BlockCount} blocks", did, rootCid, reachable.Count);
         return Results.Ok(new { success = true });
     }
 
-    private static (CarHeader header, List<CarBlock> blocks) ParseCarFile(byte[] carBytes)
+    // On its own, so that the file is let go of once its blocks are read.
+    private static async Task<(CarHeader Header, BlockMap Blocks)> ReadCarAsync(HttpContext context, long max)
     {
-        var offset = 0;
-        var headerLength = ReadVarInt(carBytes, ref offset);
-        if (headerLength < 0 || offset + headerLength > carBytes.Length)
-            throw new XRPCError(new InvalidRequestErrorDetail("Invalid CAR header length"));
+        var bodyLimit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (bodyLimit is { IsReadOnly: false })
+            bodyLimit.MaxRequestBodySize = max;
 
-        var headerBytes = carBytes.AsSpan(offset, headerLength);
-        offset += headerLength;
+        using var body = new MemoryStream((int)Math.Min(context.Request.ContentLength ?? 0, Array.MaxLength));
+        await context.Request.Body.CopyToAsync(body, context.RequestAborted);
+        if (body.Length == 0)
+            throw new XRPCError(new InvalidRequestErrorDetail("Empty CAR file"));
+        if (body.Length > max)
+            throw new XRPCError(new InvalidRequestErrorDetail("Repo import exceeds maximum size"));
 
-        var headerCbor = CBORObject.DecodeFromBytes(headerBytes.ToArray());
-        var roots = new List<Cid>();
-        if (headerCbor.ContainsKey("roots"))
+        var carBytes = body.GetBuffer();
+        if (carBytes.Length != body.Length)
+            carBytes = body.ToArray();
+        try
         {
-            var rootsArr = headerCbor["roots"];
-            for (var i = 0; i < rootsArr.Count; i++)
-            {
-                var rootCidBytes = rootsArr[i].GetByteString();
-                roots.Add(Cid.ReadBytes(rootCidBytes));
-            }
+            var (header, blocks) = Consumer.ParseCar(carBytes);
+            await Consumer.VerifyIncomingCarBlocksAsync(blocks);
+            var map = new BlockMap();
+            foreach (var block in blocks)
+                map.Set(block.Cid, block.Bytes);
+            return (header, map);
         }
-
-        var header = new CarHeader(roots);
-        var blocks = new List<CarBlock>();
-
-        while (offset < carBytes.Length)
+        catch (Exception ex) when (ex is RepoException or CIDException or CBORException or InvalidOperationException or ArgumentException)
         {
-            var blockLength = ReadVarInt(carBytes, ref offset);
-            if (blockLength == 0) break;
-            if (offset + blockLength > carBytes.Length)
-                throw new XRPCError(new InvalidRequestErrorDetail("Invalid CAR block length"));
-
-            var blockData = carBytes.AsSpan(offset, blockLength);
-            offset += blockLength;
-
-            var cidLength = ReadCidLength(blockData);
-            if (cidLength > blockData.Length)
-                throw new XRPCError(new InvalidRequestErrorDetail("Invalid CID length in CAR block"));
-
-            var cidBytes = blockData.Slice(0, cidLength).ToArray();
-            var content = blockData.Slice(cidLength).ToArray();
-
-            var cid = Cid.ReadBytes(cidBytes);
-            blocks.Add(new CarBlock(cid, content));
+            throw new XRPCError(new InvalidRequestErrorDetail($"Invalid CAR file: {ex.Message}"));
         }
-
-        return (header, blocks);
     }
 
-    private static int ReadVarInt(byte[] data, ref int offset)
+    // An import brings in commits that no relay was told about, so it is for an account that is moving here and not yet active.
+    private static async Task CheckAccountAsync(string did, AccountRepository accounts)
     {
-        int value = 0, shift = 0;
-        while (offset < data.Length)
+        switch (await accounts.GetAccountStatusAsync(did))
         {
-            var b = data[offset++];
-            value |= (b & 0x7F) << shift;
-            if ((b & 0x80) == 0) break;
-            shift += 7;
-            if (shift > 35)
-                throw new XRPCError(new InvalidRequestErrorDetail("Invalid varint in CAR file"));
+            case AccountStore.AccountStatus.Deactivated:
+                return;
+            case AccountStore.AccountStatus.Active:
+                throw new XRPCError(new InvalidRequestErrorDetail("Deactivate the account before importing a repo"));
+            case AccountStore.AccountStatus.Takendown:
+                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountTakenDown", "Account has been taken down"));
+            case AccountStore.AccountStatus.Suspended:
+                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountSuspended", "Account has been suspended"));
+            default:
+                throw new XRPCError(ResponseType.Forbidden, new ErrorDetail("AccountNotFound", "Account not found"));
         }
-        return value;
     }
 
-    private static int ReadCidLength(ReadOnlySpan<byte> blockData)
+    // Relays allow a clock to be five minutes ahead.
+    private static bool IsPastRevision(string rev) =>
+        rev.Length == TID.TID_LEN && "234567abcdefghij".Contains(rev[0]) && rev.All("234567abcdefghijklmnopqrstuvwxyz".Contains) &&
+        new TID(rev).GetTimestamp() <= DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds() * 1000;
+
+    private static async Task ReplaceAsync(ActorRepository repo, string did, string rev, BlockMap blocks, HashSet<string> reachable, List<Leaf> leaves)
     {
-        if (blockData.Length < 2) return blockData.Length;
-        var version = blockData[0];
-        if (version == 0x01)
+        var db = repo.Repo.Blob.Db;
+        var stored = await db.RepoBlocks.Select(block => block.Cid).ToHashSetAsync();
+        foreach (var batch in reachable.Except(stored).Chunk(500))
         {
-            var codec = blockData[1];
-            if (codec == 0x55)
+            db.RepoBlocks.AddRange(batch.Select(cid =>
             {
-                if (blockData.Length < 4) return blockData.Length;
-                var hashLen = blockData[3];
-                return 4 + hashLen;
-            }
-            if (blockData.Length < 3) return blockData.Length;
-            var hashLenV1 = blockData[2];
-            return 3 + hashLenV1;
+                var bytes = blocks.Get(Cid.FromString(cid))!;
+                return new RepoBlock { Cid = cid, RepoRev = rev, Size = bytes.Length, Content = bytes };
+            }));
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
         }
-        if (version == 0x12 || version == 0x55)
+        foreach (var batch in stored.Except(reachable).Chunk(500))
+            await db.RepoBlocks.Where(block => batch.Contains(block.Cid)).ExecuteDeleteAsync();
+
+        var indexed = await db.Records.AsNoTracking().ToDictionaryAsync(record => record.Uri, record => record.Cid);
+        foreach (var leaf in leaves)
         {
-            if (blockData.Length < 3) return blockData.Length;
-            var hashLen = blockData[2];
-            return 3 + hashLen;
+            var path = leaf.Key.Split('/');
+            var uri = ATUri.Create(did, path[0], path[1]);
+            var known = indexed.Remove(uri.ToString(), out var previous);
+            if (known && previous == leaf.Value.ToString())
+                continue;
+
+            var action = WriteOpAction.Create;
+            if (known)
+                action = WriteOpAction.Update;
+            var record = CBORObject.DecodeFromBytes(blocks.Get(leaf.Value)!);
+            await repo.Record.IndexRecordAsync(uri, leaf.Value, record, action, rev, null);
+            await ReplaceBlobsAsync(repo, uri.ToString(), record);
+            db.ChangeTracker.Clear();
         }
-        return blockData.Length;
+
+        foreach (var uri in indexed.Keys)
+        {
+            await repo.Record.DeleteRecordAsync(new ATUri(uri));
+            await db.RecordBlobs.Where(link => link.RecordUri == uri).ExecuteDeleteAsync();
+        }
+    }
+
+    // A blob that isn't here yet is listed as missing, and kept once it is uploaded.
+    private static async Task ReplaceBlobsAsync(ActorRepository repo, string uri, CBORObject record)
+    {
+        var db = repo.Repo.Blob.Db;
+        await db.RecordBlobs.Where(link => link.RecordUri == uri).ExecuteDeleteAsync();
+        var cids = Prepare.ExtractBlobReferences(DagCborJson.ToJsonElement(record)).Select(blob => blob.Cid.ToString()).Distinct().ToArray();
+        if (cids.Length == 0)
+            return;
+
+        db.RecordBlobs.AddRange(cids.Select(cid => new RecordBlob { RecordUri = uri, BlobCid = cid }));
+        foreach (var blob in await db.Blobs.Where(blob => cids.Contains(blob.Cid) && blob.Status == BlobStatus.Temporary).ToListAsync())
+        {
+            await repo.Repo.Blob.BlobStore.MakePermanentAsync(blob.TempKey!, Cid.FromString(blob.Cid));
+            blob.Status = BlobStatus.Permanent;
+        }
+        await db.SaveChangesAsync();
     }
 }
-
-public record CarHeader(List<Cid> Roots);

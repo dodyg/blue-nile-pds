@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
+using BlueNilePds.Core.Repo.Sync;
 using BlueNilePds.Host.Tests.Infrastructure;
 using BlueNilePds.Pds.Sequencer;
 using Microsoft.Extensions.DependencyInjection;
@@ -102,6 +103,40 @@ public class RepoConcurrencyTests
 
             await Assert.That(body["seq"].AsInt32()).IsGreaterThan(0);
             await Assert.That(DateTime.TryParse(body["time"].AsString(), out _)).IsTrue();
+            return;
+        }
+    }
+
+    [Test]
+    public async Task ActivatingAnAccountTellsWhereItsRepoStands()
+    {
+        using var client = Factory.CreateClient();
+        var account = await AccountHelper.CreateAccountAsync(client);
+        using (var deactivated = await PostAsync(client, account, "com.atproto.server.deactivateAccount", new { }))
+            deactivated.EnsureSuccessStatusCode();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var socket = await SubscribeAsync(timeout.Token);
+        using (var activated = await PostAsync(client, account, "com.atproto.server.activateAccount", new { }))
+            activated.EnsureSuccessStatusCode();
+        using var latest = await client.GetAsync("/xrpc/com.atproto.sync.getLatestCommit?did=" + account.Did);
+        var commit = await AuthTestHelper.ReadJsonAsync(latest);
+
+        var types = new List<string?>();
+        while (true)
+        {
+            var (type, body) = await ReadFrameAsync(socket, timeout.Token);
+            if (body.ContainsKey("did") && body["did"].AsString() == account.Did)
+                types.Add(type);
+            if (type != "#sync" || body["did"].AsString() != account.Did)
+                continue;
+
+            await Assert.That(string.Join(' ', types)).IsEqualTo("#account #identity #sync");
+            await Assert.That(body["rev"].AsString()).IsEqualTo(commit.GetProperty("rev").GetString());
+            await Assert.That(body["seq"].AsInt32()).IsGreaterThan(0);
+            var (header, blocks) = Consumer.ParseCar(body["blocks"].GetByteString());
+            await Consumer.VerifyIncomingCarBlocksAsync(blocks);
+            await Assert.That(header.Roots.Single().ToString()).IsEqualTo(commit.GetProperty("cid").GetString());
+            await Assert.That(blocks.Single().Cid.ToString()).IsEqualTo(commit.GetProperty("cid").GetString());
             return;
         }
     }

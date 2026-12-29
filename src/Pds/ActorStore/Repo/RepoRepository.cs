@@ -150,7 +150,7 @@ public class RepoRepository
         var currRoot = await Storage.GetRootDetailedAsync();
         if (swapCommit != null && !currRoot.Cid.Equals(swapCommit))
         {
-            throw new XRPCError(new InvalidRequestErrorDetail("Bad commit swap"));
+            throw new XRPCError(new InvalidRequestErrorDetail("InvalidSwap", "Bad commit swap"));
         }
 
         await Storage.CacheRevAsync(currRoot.Rev);
@@ -167,6 +167,7 @@ public class RepoRepository
             else if (write is PreparedUpdate update)
             {
                 newRecordsCids.Add(update.Cid);
+                delAndUpdateUris.Add(update.Uri);
                 swapCid = update.SwapCid;
             }
             else if (write is PreparedDelete delete)
@@ -196,7 +197,7 @@ public class RepoRepository
             }
             if ((currRecord != null || swapCid != null) && !currRecord?.Equals(swapCid) == true)
             {
-                throw new XRPCError(new InvalidRequestErrorDetail("Bad swap"));
+                throw new XRPCError(new InvalidRequestErrorDetail("InvalidSwap", "Bad swap"));
             }
         }
 
@@ -209,6 +210,11 @@ public class RepoRepository
         foreach (var dupeCid in dupeRecordCids)
         {
             commit.RemovedCids.Delete(dupeCid);
+        }
+        // One write may leave a record's bytes while another of the same batch takes them.
+        foreach (var newCid in newRecordsCids)
+        {
+            commit.RemovedCids.Delete(newCid);
         }
 
         var newRecordBlocks = commit.NewBlocks.GetMany(newRecordsCids.ToArray());

@@ -10,6 +10,8 @@ using BlueNilePds.Core.Repo;
 using BlueNilePds.Core.Repo.MST;
 using BlueNilePds.Pds.Xrpc;
 using BlueNilePds.Pds.AccountManager;
+using BlueNilePds.Pds.AccountManager.Db;
+using BlueNilePds.Pds.Sequencer;
 
 namespace BlueNilePds.Host.Services;
 
@@ -322,6 +324,13 @@ public class RepoResyncService
             });
 
             await accountRepository.UpdateRepoRootAsync(did, commit.Cid, commit.Rev);
+
+            // Relays hold the old root, which nothing leads to any more.
+            if (await accountRepository.GetAccountStatusAsync(did) == AccountStore.AccountStatus.Active)
+            {
+                var signed = await actorStore.Repo.Storage.GetBytesAsync(commit.Cid) ?? throw new InvalidOperationException($"The new root commit of {did} is missing.");
+                await sp.GetRequiredService<SequencerRepository>().SequenceSyncEventAsync(did, commit.Cid, signed, commit.Rev);
+            }
 
             _logger.LogWarning(
                 "Repo resync completed for {Did}: rewrote {Rewritten}/{Scanned} records, new root {Root}, GC'd {Deleted} old blocks. " +
