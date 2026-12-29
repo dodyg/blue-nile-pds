@@ -128,13 +128,31 @@ public class AccountRepository
         return await _accountStore.GetAccountByEmailAsync(email, flags);
     }
 
-    public async Task<(string AccessJwt, string RefreshJwt)> CreateSessionAsync(string did, string? appPasswordName = null, string? scope = null)
+    /// <summary>With the hash that a sign-in matched, the session is only stored while that password still stands.</summary>
+    public async Task<(string AccessJwt, string RefreshJwt)> CreateSessionAsync(string did, string? appPasswordName = null, string? scope = null, string? passwordHash = null)
     {
         var tokenScope = scope ?? Auth.ACCESS_TOKEN_SCOPE;
         var tokens = _auth.CreateTokens(did, _secretsConfig.JwtSecret, _serviceConfig.Did, tokenScope);
         var refreshDecoded = _auth.DecodeRefreshTokenUnsafe(tokens.RefreshToken, _secretsConfig.JwtSecret);
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+        if (passwordHash != null && !await IsPasswordCurrentAsync(did, appPasswordName, passwordHash))
+        {
+            throw new XRPCError(new AuthRequiredErrorDetail("Invalid username or password"));
+        }
+
         await _auth.StoreRefreshTokenAsync(refreshDecoded, appPasswordName);
+        await transaction.CommitAsync();
         return (tokens.AccessToken, tokens.RefreshToken);
+    }
+
+    private Task<bool> IsPasswordCurrentAsync(string did, string? appPasswordName, string passwordHash)
+    {
+        if (appPasswordName == null)
+        {
+            return _passwordStore.IsCurrentAsync(did, passwordHash);
+        }
+
+        return _appPasswordStore.IsCurrentAsync(did, appPasswordName, passwordHash);
     }
 
     public Task<string> CreateEmailTokenAsync(string did, EmailToken.EmailTokenPurpose purpose)
@@ -145,6 +163,11 @@ public class AccountRepository
     public Task AssertValidEmailTokenAsync(string did, string token, EmailToken.EmailTokenPurpose purpose)
     {
         return _emailTokenStore.AssertValidTokenAsync(did, token, purpose);
+    }
+
+    public Task ConsumeEmailTokenAsync(string did, string token, EmailToken.EmailTokenPurpose purpose)
+    {
+        return _emailTokenStore.ConsumeTokenAsync(did, token, purpose);
     }
 
     public Task<string> GetDidByTokenAsync(string token, EmailToken.EmailTokenPurpose purpose)
@@ -225,8 +248,12 @@ public class AccountRepository
 
     public async Task UpdatePasswordAsync(string did, string password)
     {
+        await using var transaction = await _db.Database.BeginTransactionAsync();
         await _accountStore.UpdatePasswordAsync(did, password);
+        await _emailTokenStore.DeleteTokenAsync(did, EmailToken.EmailTokenPurpose.reset_password);
+        await _auth.RevokeRefreshTokensByDidAsync(did);
         await _accountStore.EndOAuthSessionsAsync(did);
+        await transaction.CommitAsync();
     }
 
     public async Task UpdateTakedownRefAsync(string did, string? takedownRef)
@@ -244,7 +271,7 @@ public class AccountRepository
         await _accountStore.UpdateAccountMetadataAsync(did, location, accountType);
     }
 
-    public record LoginResult(ActorAccount Account, string? AppPasswordName, string? AppPasswordScope);
+    public record LoginResult(ActorAccount Account, string? AppPasswordName, string? AppPasswordScope, string PasswordHash);
 
     public async Task<LoginResult> LoginAsync(string identifier, string password, bool allowTakendown = false)
     {
@@ -269,8 +296,8 @@ public class AccountRepository
                 throw new XRPCError(new AuthRequiredErrorDetail("Invalid username or password"));
             }
 
-            var validAccountPass = await _passwordStore.VerifyAccountPasswordAsync(user.Did, password);
-            if (validAccountPass)
+            var passwordHash = await _passwordStore.FindMatchAsync(user.Did, password);
+            if (passwordHash != null)
             {
                 if (user.SoftDeleted)
                 {
@@ -278,14 +305,14 @@ public class AccountRepository
                     {
                         throw new XRPCError(new AccountTakenDownErrorDetail("Account has been taken down"));
                     }
-                    return new LoginResult(user, null, AuthScopes.Takendown);
+                    return new LoginResult(user, null, AuthScopes.Takendown, passwordHash);
                 }
 
-                return new LoginResult(user, null, null);
+                return new LoginResult(user, null, null, passwordHash);
             }
 
-            var appPassResult = await _appPasswordStore.VerifyAppPasswordAsync(user.Did, password);
-            if (appPassResult != null && appPassResult.Value.Valid)
+            var appPassword = await _appPasswordStore.VerifyAppPasswordAsync(user.Did, password);
+            if (appPassword != null)
             {
                 if (user.SuspendedAt != null)
                 {
@@ -299,13 +326,13 @@ public class AccountRepository
                     {
                         throw new XRPCError(new AccountTakenDownErrorDetail("Account has been taken down"));
                     }
-                    return new LoginResult(user, "app-password", AuthScopes.Takendown);
+                    return new LoginResult(user, appPassword.Name, AuthScopes.Takendown, appPassword.PasswordSCrypt);
                 }
 
-                var scope = appPassResult.Value.Privileged
+                var scope = appPassword.Privileged
                     ? AuthScopes.AppPassPrivileged
                     : AuthScopes.AppPass;
-                return new LoginResult(user, "app-password", scope);
+                return new LoginResult(user, appPassword.Name, scope, appPassword.PasswordSCrypt);
             }
 
             _logger.LogWarning("Failed login attempt for {Did}", user.Did);

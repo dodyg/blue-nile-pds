@@ -10,7 +10,7 @@ public static class CreateAppPasswordEndpoints
 {
     public static RouteGroupBuilder MapCreateAppPasswordEndpoints(this RouteGroupBuilder group)
     {
-        group.MapPost("com.atproto.server.createAppPassword", HandleAsync).WithMetadata(new AccessPrivilegedAttribute());
+        group.MapPost("com.atproto.server.createAppPassword", HandleAsync).WithMetadata(new AccessFullAttribute());
         return group;
     }
 

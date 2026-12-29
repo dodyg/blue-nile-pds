@@ -1,4 +1,5 @@
 using BlueNilePds.Host.Endpoints.Pending.Models;
+using BlueNilePds.Host.Middleware;
 using BlueNilePds.Host.Services;
 using Microsoft.AspNetCore.Mvc;
 using BlueNilePds.Pds.PendingAccounts.Services;
@@ -45,6 +46,8 @@ public static class PendingRegisterEndpoints
     }
 
     private static async Task<IResult> LoginAsync(
+        HttpContext context,
+        PasswordAttempts attempts,
         [FromBody] PendingLoginRequest request,
         PendingAccountService pendingAccountService)
     {
@@ -53,11 +56,16 @@ public static class PendingRegisterEndpoints
         {
             return Results.BadRequest(new { error = "Identifier and password are required" });
         }
+        if (request.Identifier.Length > PasswordAttempts.MaxIdentifier)
+            return Results.BadRequest(new { error = "Account not found" });
 
+        var account = "pending:" + request.Identifier.ToLowerInvariant();
+        attempts.Begin(context, account);
         var result = await pendingAccountService.LoginAsync(request.Identifier, request.Password);
 
         if (!result.Success)
             return Results.BadRequest(new { error = result.Error });
+        attempts.Accept(context, account);
 
         return Results.Ok(new
         {

@@ -430,6 +430,8 @@ public record ServerConfig
             services.AddSingleton<IMailer, StubMailer>();
         }
 
+        services.AddSingleton<PasswordAttempts>();
+
         // OAuth
         services.AddSingleton<DpopVerifier>();
         services.AddScoped<OAuthStore>();

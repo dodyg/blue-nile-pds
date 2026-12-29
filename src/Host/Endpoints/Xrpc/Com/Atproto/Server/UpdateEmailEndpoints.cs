@@ -10,7 +10,7 @@ public static class UpdateEmailEndpoints
 {
     public static RouteGroupBuilder MapUpdateEmailEndpoints(this RouteGroupBuilder group)
     {
-        group.MapPost("com.atproto.server.updateEmail", HandleAsync).WithMetadata(new AccessPrivilegedAttribute());
+        group.MapPost("com.atproto.server.updateEmail", HandleAsync).WithMetadata(new AccessFullAttribute());
         return group;
     }
 

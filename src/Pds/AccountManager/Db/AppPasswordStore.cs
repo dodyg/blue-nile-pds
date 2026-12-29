@@ -46,7 +46,12 @@ public class AppPasswordStore
         return count > 0;
     }
 
-    public async Task<(bool Valid, bool Privileged)?> VerifyAppPasswordAsync(string did, string password)
+    public Task<bool> IsCurrentAsync(string did, string name, string hash)
+    {
+        return _db.AppPasswords.AnyAsync(ap => ap.Did == did && ap.Name == name && ap.PasswordSCrypt == hash);
+    }
+
+    public async Task<AppPassword?> VerifyAppPasswordAsync(string did, string password)
     {
         var appPasswords = await _db.AppPasswords
             .Where(ap => ap.Did == did)
@@ -57,7 +62,7 @@ public class AppPasswordStore
         {
             if (enc.Compare(password, ap.PasswordSCrypt))
             {
-                return (true, ap.Privileged);
+                return ap;
             }
         }
 

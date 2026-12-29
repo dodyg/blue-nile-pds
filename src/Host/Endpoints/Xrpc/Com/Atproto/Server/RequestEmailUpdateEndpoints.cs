@@ -11,7 +11,7 @@ public static class RequestEmailUpdateEndpoints
 {
     public static RouteGroupBuilder MapRequestEmailUpdateEndpoints(this RouteGroupBuilder group)
     {
-        group.MapPost("com.atproto.server.requestEmailUpdate", HandleAsync).WithMetadata(new AccessPrivilegedAttribute());
+        group.MapPost("com.atproto.server.requestEmailUpdate", HandleAsync).WithMetadata(new AccessFullAttribute());
         return group;
     }
 

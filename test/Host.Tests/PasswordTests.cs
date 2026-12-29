@@ -187,7 +187,22 @@ public class PasswordTests
             Content = new StringContent(JsonSerializer.Serialize(body2), Encoding.UTF8, "application/json")
         };
         var response2 = await Client.SendAsync(request2);
-        await Assert.That(response2.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(response2.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+    }
+
+    [Test]
+    public async Task ANewPasswordEndsEverySession()
+    {
+        var account = await AccountHelper.CreateAccountAsync(Client, handle: UniqueHandle(), email: UniqueEmail(), password: "original-pw");
+        var other = await AccountHelper.CreateAccountAsync(Client, handle: UniqueHandle(), email: UniqueEmail());
+        var update = AuthTestHelper.CreateJsonRequest(HttpMethod.Post, "/xrpc/com.atproto.admin.updateAccountPassword", new { did = account.Did, password = "admin-set-password" });
+        update.Headers.Add("Authorization", AuthTestHelper.GetAdminBasicAuth());
+        await Assert.That((await Client.SendAsync(update)).StatusCode).IsEqualTo(HttpStatusCode.OK);
+
+        async Task<HttpStatusCode> RefreshAsync(AccountInfo who) =>
+            (await Client.SendAsync(new HttpRequestMessage(HttpMethod.Post, "/xrpc/com.atproto.server.refreshSession").WithAuth("Bearer " + who.RefreshJwt))).StatusCode;
+        await Assert.That(await RefreshAsync(account)).IsEqualTo(HttpStatusCode.Unauthorized);
+        await Assert.That(await RefreshAsync(other)).IsEqualTo(HttpStatusCode.OK);
     }
 
     [Test]

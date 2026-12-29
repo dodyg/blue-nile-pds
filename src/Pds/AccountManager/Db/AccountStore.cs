@@ -43,6 +43,7 @@ public class AccountStore
     {
         flags ??= new AvailabilityFlags();
         var accounts = _db.Accounts
+            .AsNoTracking() // read again later in a request, it must show what has changed since
             .Include(a => a.Actor)
             .AsQueryable();
         accounts = accounts.Where(x => x.Actor != null);
@@ -198,11 +199,15 @@ public class AccountStore
 
     public async Task DeleteAccountAsync(string did)
     {
+        await using var transaction = await _db.Database.BeginTransactionAsync();
         await _db.RepoRoots.Where(x => x.Did == did).ExecuteDeleteAsync();
+        await _db.EmailTokens.Where(x => x.Did == did).ExecuteDeleteAsync();
+        await _db.AppPasswords.Where(x => x.Did == did).ExecuteDeleteAsync();
         await _db.RefreshTokens.Where(x => x.Did == did).ExecuteDeleteAsync();
         await EndOAuthSessionsAsync(did);
         await _db.Accounts.Where(x => x.Did == did).ExecuteDeleteAsync();
         await _db.Actors.Where(x => x.Did == did).ExecuteDeleteAsync();
+        await transaction.CommitAsync();
         _logger.LogWarning("Account data deleted from store: {Did}", did);
     }
 
@@ -290,7 +295,11 @@ public class AccountStore
             var oldEmail = account.Email;
             account.Email = email.ToLower();
             account.EmailConfirmedAt = null;
+            await using var transaction = await _db.Database.BeginTransactionAsync();
             await _db.SaveChangesAsync();
+            // The codes went to the old address.
+            await _db.EmailTokens.Where(x => x.Did == did).ExecuteDeleteAsync();
+            await transaction.CommitAsync();
             _logger.LogWarning("Email changed for {Did}: {OldEmail} -> {NewEmail}", did, oldEmail, email.ToLower());
         }
     }

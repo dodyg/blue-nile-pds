@@ -154,13 +154,31 @@ public class Auth
 
     public async Task<(string AccessJwt, string RefreshJwt)?> RotateRefreshTokenAsync(string id, string jwtKey, string serviceDid)
     {
+        // One transaction, so that a password change or a revocation either comes first or ends the new token too.
+        await using var transaction = await _accountDb.Database.BeginTransactionAsync();
         var token = await _accountDb.RefreshTokens.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id);
         if (token == null) return null;
+
+        // An app password allows less than the account's own, and nothing once it's revoked.
+        var scope = ACCESS_TOKEN_SCOPE;
+        if (token.AppPasswordName != null)
+        {
+            var appPassword = await _accountDb.AppPasswords.AsNoTracking().FirstOrDefaultAsync(p => p.Did == token.Did && p.Name == token.AppPasswordName);
+            if (appPassword == null)
+            {
+                return null;
+            }
+
+            scope = AuthScopes.AppPass;
+            if (appPassword.Privileged)
+            {
+                scope = AuthScopes.AppPassPrivileged;
+            }
+        }
 
         var now = DateTime.UtcNow;
 
         // take the chance to tidy all of a user's expired tokens
-        // does not need to be transactional since this is just best-effort
         await DeleteExpiredRefreshTokensAsync(token.Did, new DateTimeOffset(now));
 
         // Shorten the refresh token lifespan down from its
@@ -190,8 +208,9 @@ public class Auth
             }
         }
 
-        var tokens = CreateTokens(token.Did, jwtKey, serviceDid, ACCESS_TOKEN_SCOPE, nextId);
+        var tokens = CreateTokens(token.Did, jwtKey, serviceDid, scope, nextId);
         await StoreRefreshTokenAsync(DecodeRefreshTokenUnsafe(tokens.RefreshToken, jwtKey), token.AppPasswordName);
+        await transaction.CommitAsync();
         return (tokens.AccessToken, tokens.RefreshToken);
     }
 
@@ -203,8 +222,7 @@ public class Auth
 
     public async Task<bool> RevokeRefreshTokensByDidAsync(string did)
     {
-        _accountDb.RefreshTokens.RemoveRange(_accountDb.RefreshTokens.Where(t => t.Did == did));
-        return await _accountDb.SaveChangesAsync() > 0;
+        return await _accountDb.RefreshTokens.Where(t => t.Did == did).ExecuteDeleteAsync() > 0;
     }
 
     public async Task<bool> RevokeAppPasswordRefreshTokenAsync(string did, string appPassword)

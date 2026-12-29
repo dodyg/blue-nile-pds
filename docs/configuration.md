@@ -65,6 +65,10 @@ Policies currently include:
 - global per-IP limiter
 - auth-sensitive limiter
 - repo-write limiter
+- repo imports: 10 a minute from one address, and at most 2 at once from one address and 4 in all, because each holds a whole repo in memory
+- wrong passwords for one account: 10 in five minutes from one address. While an account collects more than 50 from any addresses, each address gets 3. An address is never refused because of what others did, so guessing doesn't lock the owner out from elsewhere. This limit isn't applied to requests that carry `X-Forwarded-For`, because everyone behind a reverse proxy would share it, and the PDS logs a warning once.
+
+An IPv6 client counts by its /64 network.
 
 ### Proxy / SSRF settings
 

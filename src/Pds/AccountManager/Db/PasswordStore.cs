@@ -14,13 +14,23 @@ public class PasswordStore
 
     public async Task<bool> VerifyAccountPasswordAsync(string did, string password)
     {
-        var found = await _db.Accounts.FirstOrDefaultAsync(x => x.Did == did);
-        if (found == null)
+        return await FindMatchAsync(did, password) != null;
+    }
+
+    /// <summary>The stored hash the password matches. Whoever acts on it later can tell with it whether the password has changed since.</summary>
+    public async Task<string?> FindMatchAsync(string did, string password)
+    {
+        var hash = await _db.Accounts.Where(x => x.Did == did).Select(x => x.PasswordSCrypt).FirstOrDefaultAsync();
+        if (hash == null || !new ScryptEncoder().Compare(password, hash))
         {
-            return false;
+            return null;
         }
 
-        var enc = new ScryptEncoder();
-        return enc.Compare(password, found.PasswordSCrypt);
+        return hash;
+    }
+
+    public Task<bool> IsCurrentAsync(string did, string hash)
+    {
+        return _db.Accounts.AnyAsync(x => x.Did == did && x.PasswordSCrypt == hash);
     }
 }
